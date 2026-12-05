@@ -29,6 +29,7 @@ const apiKeyMiddleware = require("./middlewares/apiKeyMiddleware");
 const app = express();
 
 const PORT = process.env.PORT || 4015;
+const HOST = process.env.BACKEND_HOST?.trim() || undefined;
 const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:5173";
 
 app.use(
@@ -113,7 +114,7 @@ function scheduleEmailNotifications() {
   setInterval(runEmailScheduleTick, 60 * 1000);
 }
 
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`Backend running on http://localhost:${PORT}`);
   scheduleEmailNotifications();
   analyticsService.startWorker();
