@@ -477,11 +477,12 @@ async function getAllVideosFromYoutube(channelId) {
   return videos;
 }
 
-async function getVideosMetadataFromYoutube(videoIds = []) {
+async function getVideosMetadataFromYoutube(videoIds = [], { signal } = {}) {
   const ids = [...new Set((videoIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
   const videosById = {};
 
   for (let index = 0; index < ids.length; index += 50) {
+    signal?.throwIfAborted();
     const batch = ids.slice(index, index + 50);
     const response = await youtubeGet(YOUTUBE_VIDEOS_API, {
       params: {
@@ -489,7 +490,8 @@ async function getVideosMetadataFromYoutube(videoIds = []) {
         id: batch.join(","),
         fields: "items(id,snippet(title,channelId,channelTitle,publishedAt,thumbnails),contentDetails(duration))"
       },
-      timeout: 15000
+      timeout: 15000,
+      signal
     }, "videos.list");
 
     for (const item of response.data?.items || []) {

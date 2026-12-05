@@ -88,15 +88,10 @@ export async function deletePages(editor, pageIds) {
   const after = idsOf(editor);
   const next = after[Math.min(firstIndex, after.length - 1)] ?? null;
   setSelection(editor.ui, { selected: [], anchor: next, focus: next });
-  const depth = editor.store.getHistoryState().undoDepth;
-  editor.actions.toast(deleted.length === 1 ? t("1 page deleted") : t("{count} pages deleted", { count: deleted.length }), {
-    tone: "success",
-    onUndo: () => {
-      // only while the deletion is still the last change: Undo must never take back something else
-      if (editor.store.getHistoryState().undoDepth === depth) editor.actions.undo();
-      else editor.actions.hint("pages-undo-late", t("Other changes were made since. Use Undo (Ctrl+Z) to go back step by step."), "info");
-    }
-  });
+  // undoStep: the Undo takes back exactly this deletion and nothing else. The depth of the history would be
+  // fooled by an undo followed by a new change (the kernel's toast compares the history entry itself and
+  // says how to go back step by step when something else was changed since)
+  editor.actions.toast(deleted.length === 1 ? t("1 page deleted") : t("{count} pages deleted", { count: deleted.length }), { tone: "success", undoStep: true });
   return deleted;
 }
 
@@ -188,13 +183,7 @@ export async function insertSourcePages(editor, { sourceId, indices, index, file
   }
   setSelection(ui, { selected: created, anchor: created[0], focus: created[0] });
   showPage(editor, created[0]);
-  const depth = store.getHistoryState().undoDepth;
-  actions.toast(created.length === 1 ? t("1 page added from {name}", { name: fileName }) : t("{count} pages added from {name}", { count: created.length, name: fileName }), {
-    tone: "success",
-    onUndo: () => {
-      if (store.getHistoryState().undoDepth === depth) actions.undo();
-    }
-  });
+  actions.toast(created.length === 1 ? t("1 page added from {name}", { name: fileName }) : t("{count} pages added from {name}", { count: created.length, name: fileName }), { tone: "success", undoStep: true });
   return created;
 }
 
@@ -226,13 +215,7 @@ export async function insertImagePages(editor, { images, mode, index }) {
   if (!created?.length) return null;
   setSelection(ui, { selected: created, anchor: created[0], focus: created[0] });
   showPage(editor, created[0]);
-  const depth = store.getHistoryState().undoDepth;
-  actions.toast(created.length === 1 ? t("1 image added as a page") : t("{count} images added as pages", { count: created.length }), {
-    tone: "success",
-    onUndo: () => {
-      if (store.getHistoryState().undoDepth === depth) actions.undo();
-    }
-  });
+  actions.toast(created.length === 1 ? t("1 image added as a page") : t("{count} images added as pages", { count: created.length }), { tone: "success", undoStep: true });
   return created;
 }
 

@@ -672,11 +672,15 @@ exports.updateProfile = (req, res) => {
       return res.status(409).json({ success: false, message: "Email is already used by another account" });
     }
 
+    // a new address was never proved: the time of the last email verification goes with the old one (the
+    // certificate of signing of the PDF editor prints "(verified)" only for a proved address). Signing in is
+    // not affected: that follows email_verified.
+    const emailChanged = String(current.email || "").trim().toLowerCase() !== email;
     db.prepare(`
       UPDATE users
-      SET full_name = ?, email = ?, updated_at = CURRENT_TIMESTAMP
+      SET full_name = ?, email = ?, email_verified_at = CASE WHEN ? THEN NULL ELSE email_verified_at END, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(fullName, email, req.user.id);
+    `).run(fullName, email, emailChanged ? 1 : 0, req.user.id);
 
     const user = db.prepare(`
       SELECT id, full_name, first_name, last_name, email, role, status, email_verified, email_verified_at,

@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { normalizeColor } from "../model/schema.js";
 import { cx } from "../ui/classNames.js";
+import { EditorReactContext } from "../ui/editorHooks.js";
 import { SWATCHES } from "./palettes.js";
 
 // The small controls of the properties panel (UX specification 6): a number field with steppers (the keyboard
@@ -11,9 +12,71 @@ import { SWATCHES } from "./palettes.js";
 //
 // A control shows a value the selected objects do not agree on as empty ("mixed"); changing it gives all of
 // them the new value.
+//
+// A text field commits what was typed on Enter and on blur. A shortcut that works in a field (Ctrl+S, Ctrl+P)
+// causes neither: while a field holds a typed value it has not committed, it tells the kernel how to commit
+// it (usePendingDraft -> actions.registerPendingInput), and the kernel does so before it reads the document
+// for an output, replaces it or leaves it (actions.settleInput).
+//
+// A typed value belongs to what the panel was showing when it was typed (useDraft): the selection can change
+// under a field that still holds a draft, and a late commit must not put the value on another object.
 
 /** What a colour code looks like (shown in the empty hex field; not a text to translate). */
 const HEX_PATTERN = "#rrggbb";
+
+/**
+ * Registers the draft of a field with the kernel while there is one.
+ *   draft    the typed text, or null when the field shows the committed value
+ *   commit   (text) => void: what Enter and blur call
+ */
+function usePendingDraft(draft, commit) {
+  const register = useContext(EditorReactContext)?.actions?.registerPendingInput;
+  const latest = useRef(commit);
+  useEffect(() => {
+    latest.current = commit;
+  });
+  useEffect(() => {
+    if (draft === null || typeof register !== "function") return undefined;
+    return register(() => latest.current(draft));
+  }, [draft, register]);
+}
+
+/**
+ * The typed text of a field and the commit it belongs to.
+ *
+ *   const { draft, type, commit, giveUp } = useDraft((text) => ...apply `text` with the props of THIS render...);
+ *
+ *   draft        the typed text, or null while the field shows the committed value
+ *   type(text)   the user typed: the first keystroke of a draft remembers the `apply` of the render it happens
+ *                in, that is of what the panel shows at that moment
+ *   commit(text) Enter, blur, the settle step of the kernel: runs the REMEMBERED apply and ends the draft
+ *   giveUp()     Escape, or a stepper took over: the draft is dropped
+ *
+ * Why the apply is remembered: a click on another object selects that object BEFORE this field loses the
+ * focus, and a field of the same kind is then rendered for the new selection, in the same place, with the same
+ * component and so with the draft still in it. Committing with the props of the latest render would give the
+ * value that was typed for the first object to the second one.
+ */
+function useDraft(apply) {
+  const [draft, setDraft] = useState(null);
+  const owner = useRef(null); // the apply of the render in which the typing began
+  const type = (text) => {
+    if (owner.current === null) owner.current = apply;
+    setDraft(text);
+  };
+  const giveUp = () => {
+    owner.current = null;
+    setDraft(null);
+  };
+  const commit = (text) => {
+    const run = owner.current || apply;
+    owner.current = null;
+    setDraft(null);
+    run(text);
+  };
+  usePendingDraft(draft, commit);
+  return { draft, type, commit, giveUp };
+}
 
 export function Section({ heading, testId, children }) {
   return (
@@ -57,20 +120,19 @@ const parseNumber = (text) => Number(String(text).trim().replace(",", "."));
 export function NumberField({ value, mixed = false, min = -Infinity, max = Infinity, step = 1, digits = 1, unit, caption, presets, testId, disabled = false, onCommit }) {
   const { t } = useI18n();
   const id = useId();
-  const [draft, setDraft] = useState(null);
   const known = !mixed && Number.isFinite(value);
-  const shown = draft ?? (known ? trim(value, digits) : "");
   const clamp = (number) => Math.min(max, Math.max(min, number));
-  const commit = (text) => {
-    setDraft(null);
+  // (value, known and onCommit are those of the render in which the typing began: see useDraft)
+  const { draft, type, commit, giveUp } = useDraft((text) => {
     const number = parseNumber(text);
     if (text.trim() === "" || !Number.isFinite(number)) return;
     const next = clamp(number);
     if (!known || Math.abs(next - value) > 1e-9) onCommit(next);
-  };
+  });
+  const shown = draft ?? (known ? trim(value, digits) : "");
   const stepBy = (count) => {
     const base = draft !== null && Number.isFinite(parseNumber(draft)) ? parseNumber(draft) : known ? value : 0;
-    setDraft(null);
+    giveUp();
     onCommit(clamp(Number((base + count * step).toFixed(6))));
   };
   return (
@@ -86,7 +148,7 @@ export function NumberField({ value, mixed = false, min = -Infinity, max = Infin
         placeholder={mixed ? "—" : undefined}
         disabled={disabled}
         data-testid={testId}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => type(event.target.value)}
         onBlur={() => {
           if (draft !== null) commit(draft);
         }}
@@ -99,7 +161,7 @@ export function NumberField({ value, mixed = false, min = -Infinity, max = Infin
             stepBy((event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 10 : 1));
           } else if (event.key === "Escape" && draft !== null) {
             event.stopPropagation();
-            setDraft(null);
+            giveUp();
           }
         }}
       />
@@ -162,13 +224,12 @@ function Swatch({ entry, current, onPick }) {
  */
 export function ColorField({ value, mixed = false, allowNone = false, palette = SWATCHES, recent = [], caption, testId, onChange }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState(null);
   const current = mixed ? undefined : value;
-  const commitHex = (text) => {
-    setDraft(null);
+  // (current and onChange are those of the render in which the typing began: see useDraft)
+  const { draft, type, commit: commitHex, giveUp } = useDraft((text) => {
     const colour = normalizeColor(text.trim().startsWith("#") ? text : `#${text.trim()}`);
     if (colour && colour !== current) onChange(colour);
-  };
+  });
   const others = recent.filter((colour) => !palette.some((entry) => entry.value === colour));
   return (
     <div className="pdfx-color" role="group" aria-label={caption} data-testid={testId} data-value={mixed ? "mixed" : value === null ? "none" : value}>
@@ -198,7 +259,7 @@ export function ColorField({ value, mixed = false, allowNone = false, palette = 
           placeholder={mixed ? "—" : HEX_PATTERN}
           value={draft ?? (current || "")}
           data-testid={testId ? `${testId}-hex` : undefined}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => type(event.target.value)}
           onBlur={() => {
             if (draft !== null) commitHex(draft);
           }}
@@ -208,7 +269,7 @@ export function ColorField({ value, mixed = false, allowNone = false, palette = 
               if (draft !== null) commitHex(draft);
             } else if (event.key === "Escape" && draft !== null) {
               event.stopPropagation();
-              setDraft(null);
+              giveUp();
             }
           }}
         />

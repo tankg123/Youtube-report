@@ -4,17 +4,19 @@ import { useI18n } from "../../../context/I18nContext";
 import { MM_PER_POINT } from "../engine/geometry.js";
 import { useDocument, useEditor, useViewer } from "../ui/editorHooks.js";
 import { applyPreset, clearField, setFieldMillimetres } from "./certSignFlow.js";
-import { FIELD_MIN_SIZE, FIELD_PRESETS, fieldMillimetres } from "./fieldGeometry.js";
-import { useSignFlow } from "./signingHooks.js";
+import { FIELD_MIN_SIZE, FIELD_PRESETS, fieldMillimetres, fieldScreenBox } from "./fieldGeometry.js";
+import { useSignFlow, useStampPreview } from "./signingHooks.js";
+import StampFitHint from "./StampFitHint.jsx";
 
 // Step 3 of "Sign with certificate" (UX specification 7.11): where the visible signature goes ("Vị trí ký").
 // The user drags a rectangle on any page (the certSign tool of the interaction reducer; SignFieldLayer.jsx
 // draws it with the real stamp inside and lets it be moved and resized). Without dragging: a preset place on a
-// chosen page, and the four numbers in millimetres. The rectangle is never smaller than 72 x 36 pt.
+// chosen page, and the four numbers in millimetres. The rectangle is never smaller than 72 x 36 pt; when the
+// details do not fit it at a readable size, the step names what is left out (StampFitHint.jsx).
 //
 // Test hooks: pdfx-sign-step-3 (data-has-field, data-field-page); pdfx-sign-preset-page,
 // pdfx-action-sign-preset-<bottomRight | bottomLeft | topRight>; pdfx-sign-field-left / -top / -width / -height
-// (millimetres), pdfx-action-sign-field-clear.
+// (millimetres), pdfx-action-sign-field-clear; pdfx-sign-fit.
 
 const NUMBER_KEYS = ["left", "top", "width", "height"];
 
@@ -61,11 +63,14 @@ export default function PositionStep() {
   const currentPageNumber = useViewer((state) => state.currentPageNumber);
   const [chosenPage, setChosenPage] = useState(null); // a page id once the user chose one
   const pageSelectId = useId();
-  if (!flow) return null;
-
-  const field = flow.field;
+  const field = flow?.field || null;
   const fieldIndex = field ? pages.findIndex((page) => page.id === field.pageId) : -1;
   const fieldPage = fieldIndex >= 0 ? pages[fieldIndex] : null;
+  // what the stamp looks like at the size the rectangle has now: details that do not fit are said here
+  const box = fieldPage ? fieldScreenBox(field, fieldPage) : null;
+  const preview = useStampPreview(box?.width, box?.height, Boolean(box));
+  if (!flow) return null;
+
   const fallbackPage = pages[Math.max(0, Math.min(pages.length, currentPageNumber || 1) - 1)];
   const presetPage = pages.find((page) => page.id === chosenPage) || fallbackPage;
   const numbers = fieldPage ? fieldMillimetres(field, fieldPage) : null;
@@ -80,7 +85,7 @@ export default function PositionStep() {
   return (
     <div className="pdfx-sign-step" data-testid="pdfx-sign-step-3" data-has-field={fieldPage ? "true" : "false"} data-field-page={fieldIndex >= 0 ? fieldIndex + 1 : ""}>
       <p className="pdfx-sign-lead">{fieldPage ? t("Drag the rectangle to move it, or drag its handles to resize it. Drag somewhere else to draw a new one.") : t("Drag a rectangle on a page where the signature should appear.")}</p>
-      <p className="pdfx-sign-hint">{t("With the keyboard: choose a place below. The rectangle then has the keyboard: the arrow keys move it, with Shift in larger steps.")}</p>
+      <p className="pdfx-sign-hint">{t("With the keyboard: choose a place below. The rectangle is then selected: the arrow keys move it, with Shift in larger steps.")}</p>
 
       <fieldset className="pdfx-sign-group">
         <legend>{t("Place it without dragging")}</legend>
@@ -112,6 +117,7 @@ export default function PositionStep() {
             ))}
           </div>
           <p className="pdfx-sign-hint">{t("Measured from the top-left corner of the page as you see it. The smallest size is {width} × {height} mm.", { width: mm(FIELD_MIN_SIZE[0]), height: mm(FIELD_MIN_SIZE[1]) })}</p>
+          <StampFitHint preview={preview} />
           <div className="pdfx-sign-actions pdfx-sign-actions-start">
             <button type="button" className="pdfx-btn pdfx-btn-text pdfx-btn-outline" data-testid="pdfx-action-sign-field-clear" onClick={() => clearField(editor)}>
               <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />

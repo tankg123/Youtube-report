@@ -24,6 +24,8 @@ import claimManagerPanels from "./vi/claimManagerPanels.js";
 import common from "./vi/common.js";
 import contentIdAssets from "./vi/contentIdAssets.js";
 import contentIdCreator from "./vi/contentIdCreator.js";
+import pdfEditorEsign from "./vi/pdfEditorEsign.js";
+import pdfEditorEsignVerify from "./vi/pdfEditorEsignVerify.js";
 import pdfEditorMessages from "./vi/pdfEditorMessages.js";
 import pdfEditorPages from "./vi/pdfEditorPages.js";
 import pdfEditorShell from "./vi/pdfEditorShell.js";
@@ -34,6 +36,7 @@ import reportDashboard from "./vi/reportDashboard.js";
 import reportGroups from "./vi/reportGroups.js";
 import reportManager from "./vi/reportManager.js";
 import server from "./vi/server.js";
+import verifySignature from "./vi/verifySignature.js";
 import videoDelivery from "./vi/videoDelivery.js";
 
 // One dictionary per feature slice. `runtimeOnly` namespaces hold texts that never appear as t()/tk()
@@ -66,6 +69,9 @@ export const NAMESPACES = Object.freeze([
   { name: "pdfEditorPages", entries: pdfEditorPages },
   { name: "pdfEditorSign", entries: pdfEditorSign },
   { name: "pdfEditorMessages", entries: pdfEditorMessages },
+  { name: "pdfEditorEsign", entries: pdfEditorEsign },
+  { name: "pdfEditorEsignVerify", entries: pdfEditorEsignVerify },
+  { name: "verifySignature", entries: verifySignature },
   { name: "analyticsServer", entries: analyticsServer, runtimeOnly: true },
   { name: "server", entries: server, runtimeOnly: true }
 ]);

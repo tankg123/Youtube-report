@@ -41,6 +41,24 @@ export function userRectToPixels(page, rect, scale = 1) {
   return normalizeRect([a[0], a[1], b[0], b[1]]);
 }
 
+/** How far the screen cover of a replaced line reaches past the line's box, as a fraction of the line's height. */
+export const COVER_REACH = 0.12;
+
+/**
+ * The box in pixels of the screen cover of a line replaced by "Edit text" (object.replaces.rect): the line's box
+ * (ascent to descent of its fonts) grown on every side by COVER_REACH of its height and by one device pixel.
+ * Round letters overshoot the ascent and the descent, and the canvas paints their edges a pixel wider: covered
+ * exactly, a row of the old glyphs stayed visible. Screen only: the export erases the glyphs themselves.
+ * @param {number} [devicePixel]  one device pixel in CSS pixels (1 / devicePixelRatio)
+ * @returns {number[]} [left, top, right, bottom]
+ */
+export function coverPixelBox(page, rect, scale = 1, devicePixel = 1) {
+  const [x0, y0, x1, y1] = normalizeRect(rect);
+  const grow = COVER_REACH * Math.min(x1 - x0, y1 - y0);
+  const [left, top, right, bottom] = userRectToPixels(page, [x0 - grow, y0 - grow, x1 + grow, y1 + grow], scale);
+  return [left - devicePixel, top - devicePixel, right + devicePixel, bottom + devicePixel];
+}
+
 /** A quad [x1, y1, ..., x4, y4] of the page -> its four corners in pixels. */
 export function quadToPixels(page, quad, scale = 1) {
   return quadToPolygon(quad).map((corner) => userToPixels(page, corner, scale));

@@ -20,7 +20,7 @@
 import { isMark } from "../model/schema.js";
 import { objectsAtPoint } from "../model/selectors.js";
 import { screenRotationOf } from "../model/transform.js";
-import { AREA_TOOLS, ERASABLE_TYPES, PLACE_TOOLS, STROKE_TOOLS, cursorFor } from "../tools/interaction.js";
+import { AREA_TOOLS, ERASABLE_TYPES, PLACE_TOOLS, STROKE_TOOLS, cursorFor, gestureRunning } from "../tools/interaction.js";
 import { hitTolerance, pixelsToUser } from "./geometry.js";
 import { getRuntime } from "./runtime.js";
 import { pickLine } from "./textPick.js";
@@ -159,11 +159,13 @@ export function attachPointer(editor, container) {
     const pressed = GESTURES.has(after.mode) || (after.mode === "placing" && Boolean(after.gesture?.start));
     const ours = pressed || found.target.kind === "object" || found.target.kind === "handle" || found.target.kind === "rotate";
     if (pressed) {
+      // the pointer of the gesture is remembered also when the browser refuses the capture: its release over
+      // the pages must still end the gesture
+      captured = event.pointerId;
       try {
         container.setPointerCapture(event.pointerId);
-        captured = event.pointerId;
       } catch {
-        captured = null;
+        // without the capture a release outside the pages is not heard: giveUp() below covers that
       }
     }
     if (ours) {
@@ -212,8 +214,34 @@ export function attachPointer(editor, container) {
     return true;
   }
 
+  /**
+   * A gesture whose release will never come is given up, the way Escape gives it up (nothing is finished for
+   * the user). While a gesture runs the editor hands out no file (ui/actions.js buildOutput) and runs no
+   * shortcut: a gesture that stayed set for good would lock both. So every way a release can get lost ends
+   * here: the browser took the pointer capture away, the window lost the focus in the middle of a drag, or the
+   * mouse comes back over the pages with no button down.
+   */
+  function giveUp() {
+    release();
+    if (gestureRunning(interaction())) ui.runInteraction({ type: "pointercancel" });
+    runtime.setOrigin(null);
+  }
+
+  function onLostCapture(event) {
+    // after a release or a cancel of ours `captured` is null already: only a capture that was TAKEN away counts
+    if (captured !== event.pointerId) return;
+    captured = null;
+    giveUp();
+  }
+
+  function onWindowBlur() {
+    if (gestureRunning(interaction())) giveUp();
+  }
+
   function onPointerMove(event) {
     lastClient = { clientX: event.clientX, clientY: event.clientY };
+    // a mouse that moves over the pages with no button down while a gesture "runs": its release was never heard
+    if (event.pointerType === "mouse" && event.buttons === 0 && gestureRunning(interaction())) giveUp();
     const state = interaction();
     if (state.mode !== "idle" && (captured === event.pointerId || state.mode === "placing")) {
       // a pen or a fast mouse reports several positions per frame: a stroke wants them all
@@ -406,6 +434,8 @@ export function attachPointer(editor, container) {
   container.addEventListener("pointermove", onPointerMove);
   container.addEventListener("pointerup", onPointerUp);
   container.addEventListener("pointercancel", onPointerCancel);
+  container.addEventListener("lostpointercapture", onLostCapture);
+  window.addEventListener("blur", onWindowBlur);
   container.addEventListener("pointerleave", onPointerLeave);
   container.addEventListener("dblclick", onDoubleClick);
   container.addEventListener("contextmenu", onContextMenu);
@@ -424,6 +454,8 @@ export function attachPointer(editor, container) {
     container.removeEventListener("pointermove", onPointerMove);
     container.removeEventListener("pointerup", onPointerUp);
     container.removeEventListener("pointercancel", onPointerCancel);
+    container.removeEventListener("lostpointercapture", onLostCapture);
+    window.removeEventListener("blur", onWindowBlur);
     container.removeEventListener("pointerleave", onPointerLeave);
     container.removeEventListener("dblclick", onDoubleClick);
     container.removeEventListener("contextmenu", onContextMenu);

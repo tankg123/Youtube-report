@@ -7,7 +7,8 @@ export const CODES = Object.freeze({
   TEXT_FONT_MANIFEST_FAILED: Object.freeze(["status"]),
   // a font key that the manifest does not list
   TEXT_FONT_UNKNOWN: Object.freeze(["font"]),
-  // the font file could not be fetched (status = HTTP status, 0 = no answer); the next call tries again
+  // the font file could not be fetched (status = HTTP status, 0 = no answer, or none within FETCH_TIMEOUT_MS of
+  // fonts.js); a later call tries again
   TEXT_FONT_FETCH_FAILED: Object.freeze(["font", "status"]),
   // the bytes do not match the manifest (size or SHA-256) or the browser refused them as a font
   TEXT_FONT_CORRUPT: Object.freeze(["font"]),

@@ -3,11 +3,12 @@
 // worker); everything that needs the DOM is proved in the browser run.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pdfjs } from "./helpers/pdfTestKit.mjs";
+import { pdfLib, pdfjs } from "./helpers/pdfTestKit.mjs";
 import { makeController, makePdf, nextTick, openPdfDocument } from "./helpers/pdfViewerKit.mjs";
 import { CANCELLED, isPdfEditorError } from "../src/pages/pdfEditor/engine/errors.js";
 import { userToViewport, viewportTransform } from "../src/pages/pdfEditor/engine/geometry.js";
 import { CODES } from "../src/pages/pdfEditor/viewer/codes.js";
+import { FONT_WAIT_MS, waitForFonts } from "../src/pages/pdfEditor/viewer/fontWait.js";
 import { pagesFromFacts } from "../src/pages/pdfEditor/viewer/pageList.js";
 import { createViewerController } from "../src/pages/pdfEditor/viewer/viewerController.js";
 
@@ -167,6 +168,11 @@ test("damaged and foreign files are refused with a code", async () => {
     await rejectsWith(controller.openSource("text", new TextEncoder().encode("this is not a PDF at all, just words")), "VIEW_INVALID_PDF");
     await rejectsWith(controller.openSource("html", new TextEncoder().encode("<!doctype html><html><body>404</body></html>")), "VIEW_INVALID_PDF");
     await rejectsWith(controller.openSource("cut", good.slice(0, Math.floor(good.length / 3))), "VIEW_INVALID_PDF");
+    // a PDF that opens and has no page: nothing the editor could show, and nothing the document model accepts
+    const noPages = await (await pdfLib.PDFDocument.create()).save({ addDefaultPage: false });
+    assert.equal((await openPdfDocument({ data: noPages.slice() }).promise).numPages, 0, "the fixture: pdf.js opens it and counts no page");
+    await rejectsWith(controller.openSource("no-pages", noPages), "VIEW_NO_PAGES");
+    assert.equal(controller.hasSource("no-pages"), false);
     await assert.rejects(controller.openSource("type", "a string"), TypeError);
     await assert.rejects(controller.openSource("", good), TypeError);
     assert.equal(controller.getSnapshot().busy.opening, false);
@@ -382,6 +388,143 @@ test("getTextLines through the controller: user space, real font names, shared b
   }
 });
 
+// browsers#1 (viewer part): pdf.js resolves a font object only after its FontFace has loaded on the main thread,
+// and that can be AFTER getOperatorList() has resolved (Firefox, standard fonts that are not embedded). The text
+// lines were built right after the operator list with has() / get(): a font that was only late was taken for
+// "no font", and that answer was cached for the page.
+/**
+ * A pdf.js whose font objects arrive `delay` ms after the operator list of their page (Infinity: never), like
+ * a browser that is still loading the FontFace. commonObjs behaves like pdf.js' own: has() is false and get()
+ * throws for an object that is not resolved yet, get(name, callback) calls back when it is.
+ */
+function lateFonts(delay) {
+  const wrapPage = (page) => {
+    let readyAt = Infinity;
+    const ready = () => Date.now() >= readyAt;
+    const commonObjs = {
+      has: (name) => ready() && page.commonObjs.has(name),
+      get(name, callback = null) {
+        if (callback) {
+          const look = () => (ready() && page.commonObjs.has(name) ? callback(page.commonObjs.get(name)) : setTimeout(look, 5).unref?.());
+          look();
+          return null;
+        }
+        if (!ready()) throw new Error(`Requesting object that isn't resolved yet ${name}.`);
+        return page.commonObjs.get(name);
+      }
+    };
+    return new Proxy(page, {
+      get(target, property) {
+        if (property === "commonObjs") return commonObjs;
+        if (property === "getOperatorList") {
+          return async (...args) => {
+            const list = await target.getOperatorList(...args);
+            if (readyAt === Infinity && Number.isFinite(delay)) readyAt = Date.now() + delay;
+            return list;
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    });
+  };
+  return (params) => {
+    const task = openPdfDocument(params);
+    const promise = task.promise.then(
+      (doc) =>
+        new Proxy(doc, {
+          get(target, property) {
+            if (property === "getPage") return async (number) => wrapPage(await target.getPage(number));
+            const value = Reflect.get(target, property, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+        })
+    );
+    return new Proxy(task, {
+      get(target, property) {
+        if (property === "promise") return promise;
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+      set: (target, property, value) => Reflect.set(target, property, value, target)
+    });
+  };
+}
+
+test("getTextLines waits for fonts that arrive after the operator list: the same lines as with fonts that are there at once", async () => {
+  const bytes = await contract();
+  const direct = makeController();
+  const late = makeController({ openPdfDocument: lateFonts(60) });
+  try {
+    const directPages = pagesFromFacts("s1", await direct.openSource("s1", bytes));
+    direct.setPages(directPages);
+    const expected = await direct.getTextLines(directPages[0].id);
+    const facts = await late.openSource("s1", bytes);
+    const pages = pagesFromFacts("s1", facts);
+    late.setPages(pages);
+    const lines = await late.getTextLines(pages[0].id);
+    assert.deepEqual(lines.map((line) => line.font.name), expected.map((line) => line.font.name), "no line is left without its font");
+    assert.match(lines[0].font.name, /^Arimo-Bold/);
+    assert.deepEqual(lines.map((line) => [line.text, line.font.bold, line.font.serif, line.fontSize]), expected.map((line) => [line.text, line.font.bold, line.font.serif, line.fontSize]));
+    assert.equal(await late.getTextLines(pages[0].id), lines, "and that complete answer is the one that is cached");
+  } finally {
+    direct.dispose();
+    late.dispose();
+  }
+});
+
+test("a font that does not arrive in time is an error with a code, never a silent 'no font'; the next call tries again", async () => {
+  assert.equal(FONT_WAIT_MS, 10000, "the limit the editor promises: 10 seconds");
+  let delay = Infinity;
+  const open = (params) => lateFonts(delay)(params);
+  const controller = makeController({ openPdfDocument: open, fontWait: 80 });
+  try {
+    const facts = await controller.openSource("s1", await contract());
+    const pages = pagesFromFacts("s1", facts);
+    controller.setPages(pages);
+    const started = Date.now();
+    await assert.rejects(controller.getTextLines(pages[0].id), (error) => {
+      assert.ok(isPdfEditorError(error), String(error));
+      assert.equal(error.code, "VIEW_FONT_TIMEOUT");
+      assert.ok(error.code in CODES);
+      assert.equal(typeof error.params.font, "string");
+      return true;
+    });
+    assert.ok(Date.now() - started < 3000, "the wait ends with the limit");
+    // nothing was cached for the page: a later call asks again (and waits again)
+    await rejectsWith(controller.getTextLines(pages[0].id), "VIEW_FONT_TIMEOUT");
+    // other pages are not held back by it once their fonts are there
+    controller.closeSource("s1");
+    delay = 0;
+    const again = await controller.openSource("s2", await contract());
+    const next = pagesFromFacts("s2", again);
+    controller.setPages(next);
+    assert.match((await controller.getTextLines(next[0].id))[0].font.name, /^Arimo-Bold/);
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("waitForFonts: every way a font object can turn up, and the ones that never do", async () => {
+  const objs = (resolved, { late = {}, failing = [] } = {}) => ({
+    has: (name) => resolved.has(name),
+    get(name, callback, errorCallback) {
+      if (failing.includes(name)) Promise.resolve().then(() => errorCallback?.(new Error("gone")));
+      else if (name in late) setTimeout(() => (resolved.add(name), callback(name)), late[name]);
+      return null;
+    }
+  });
+  await waitForFonts(objs(new Set(["a", "b"])), ["a", "b"], { timeout: 20 });
+  await waitForFonts(objs(new Set()), [], { timeout: 20 });
+  await waitForFonts(objs(new Set(["a"]), { late: { b: 10, c: 25 } }), ["a", "b", "c", "b"], { timeout: 500 });
+  // a font pdf.js itself gave up on is not waited for: it stays unknown, as before
+  await waitForFonts(objs(new Set(), { failing: ["x"] }), ["x"], { timeout: 500 });
+  await rejectsWith(waitForFonts(objs(new Set(["a"]), { late: { b: 10 } }), ["a", "b", "never"], { timeout: 40 }), "VIEW_FONT_TIMEOUT");
+  await assert.rejects(waitForFonts(objs(new Set()), ["never"], { timeout: 20 }), (error) => error.params.font === "never");
+  // a stand-in without callbacks (or a commonObjs that throws) is not waited for either
+  await waitForFonts({ has: () => false, get: () => { throw new Error("no"); } }, ["a"], { timeout: 20 });
+});
+
 test("search runs over the list in order, across sources, and follows the list", async () => {
   const controller = makeController();
   try {
@@ -475,6 +618,53 @@ test("dispose() empties the controller and leaves it usable (React StrictMode: e
   // the injected function is the only way to pdf.js: nothing else was opened behind its back
   assert.equal(typeof openPdfDocument, "function");
   assert.throws(() => createViewerController({ pdfjs }), TypeError);
+});
+
+test("dispose() resolves when pdf.js has closed every document: only then may the worker be stopped", async () => {
+  // pdf.js frees the fonts, the filters and the caches of a document when its worker ANSWERS the request to
+  // close it. A caller that stops the worker before that answer leaves all of it behind for the life of the tab.
+  const tasks = [];
+  const controller = makeController({
+    openPdfDocument: (params) => {
+      const task = openPdfDocument(params);
+      const destroy = task.destroy.bind(task);
+      task.closed = false;
+      task.destroy = () =>
+        destroy().then(() => {
+          task.closed = true;
+        });
+      tasks.push(task);
+      return task;
+    }
+  });
+  const bytes = await contract();
+  await controller.openSource("s1", bytes);
+  await controller.openSource("s2", bytes);
+  const opening = controller.openSource("s3", bytes); // still opening when the page is left
+  opening.catch(() => {});
+  const closing = controller.dispose();
+  assert.ok(closing instanceof Promise, "dispose() tells when the documents are closed");
+  assert.deepEqual(tasks.map((task) => task.closed), [false, false, false], "closing is asynchronous: pdf.js waits for its worker");
+  assert.equal(await closing, undefined);
+  assert.deepEqual(tasks.map((task) => task.closed), [true, true, true], "every document, also the one that was still opening");
+  await rejectsWith(opening, CANCELLED);
+  // nothing to close: resolved at once, and a second call is harmless
+  assert.equal(await controller.dispose(), undefined);
+  assert.equal(await makeController().dispose(), undefined);
+  // a document that fails to close does not keep the caller waiting for ever
+  const stubborn = makeController({
+    openPdfDocument: (params) => {
+      const task = openPdfDocument(params);
+      const destroy = task.destroy.bind(task);
+      task.destroy = async () => {
+        await destroy();
+        throw new Error("already destroyed");
+      };
+      return task;
+    }
+  });
+  await stubborn.openSource("s1", bytes);
+  assert.equal(await stubborn.dispose(), undefined);
 });
 
 test("work that waits for pdf.js ends with CANCELLED when its source is closed", async () => {

@@ -1,25 +1,30 @@
 import { CircleCheck, CircleHelp, CircleX, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { useEditor, useUi } from "../ui/editorHooks.js";
-import { useSignatures } from "./signingHooks.js";
+import { useSignatures, useSigningAccount } from "./signingHooks.js";
 import { PANEL_ID } from "./state.js";
 import { bannerOf } from "./verdict.js";
 import "../styles/signing.css";
 
 // The banner under the tool bar for a document with digital signatures (UX specification 7.12 and 8): one
-// sentence for all signatures, the worst state wins ("Signed by 2 people. All signatures are valid." /
-// "Signed, but 1 signer could not be verified." / "1 signature is invalid."). Never green unless every signer
-// is verified against the trusted certificates of this device. After an edit it adds that the downloaded copy
-// will not carry the signatures.
+// sentence for all signatures. It speaks of signatures, not of people, and names the worst state ("This
+// document has 2 digital signatures. All are valid." / "... 1 has a signer that is not verified." / "... 1 was
+// made with a certificate that was not valid." / "... 1 is invalid."); its tone is the tone of that state.
+// Never green unless every signature is valid without a remark, its signer verified against the trusted
+// certificates of this device. After an edit it adds that the downloaded copy will not carry the signatures.
+// The banner slot is mounted for as long as the editor is: it also keeps the account of the signing feature in
+// step with the signed-in user (signingHooks.js useSigningAccount), before any document is inspected.
 //
-// Test hooks: pdfx-sign-banner (data-tone "success" | "warning" | "error" | "info", data-level, data-state,
-// data-edited), pdfx-action-show-signatures.
+// Test hooks: pdfx-sign-banner (data-tone "success" | "warning" | "error" | "info", data-level "valid" |
+// "warnings" | "unverified" | "unknown" | "certificate" | "invalid" | "", data-state, data-edited),
+// pdfx-action-show-signatures.
 
 const ICONS = { success: CircleCheck, warning: TriangleAlert, error: CircleX, info: Info };
 
 export default function SignatureBanner() {
   const { t } = useI18n();
   const { actions } = useEditor();
+  useSigningAccount();
   const panelOpen = useUi((state) => state.leftPanel === PANEL_ID);
   const { summary, edited } = useSignatures();
   const banner = bannerOf(summary);

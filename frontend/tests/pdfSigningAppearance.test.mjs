@@ -4,20 +4,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  APPEARANCE_LAYOUTS, APPEARANCE_LAYOUT_LABELS, DEFAULT_SHOW, DETAIL_CHOICES, DETAIL_KEYS, DETAIL_LABELS, FONT_SIZE_LIMITS, LINE_HEIGHT, REASON_PRESETS, appearanceIsEmpty, detailLines, layoutAppearance, wrapText
+  APPEARANCE_LAYOUTS, APPEARANCE_LAYOUT_LABELS, DEFAULT_SHOW, DETAIL_CHOICES, DETAIL_KEYS, DETAIL_LABELS, FONT_SIZE_LIMITS, LINE_HEIGHT, READABLE_FONT_SIZE, REASON_PRESETS, appearanceIsEmpty, detailLines, layoutAppearance, stampFit, wrapText
 } from "../src/pages/pdfEditor/signing/appearanceLayout.js";
 
 const measure = (text, size) => Array.from(text).length * size * 0.5;
 const VALUES = { name: "Nguyễn Văn An", date: "20/11/2026 14:03:05 GMT+7", reason: "Tôi phê duyệt tài liệu này", location: "Hà Nội", organisation: "ANS Network" };
 const ALL = { name: true, date: true, reason: true, location: true, organisation: true, labels: true };
-const vi = { "Signed by:": "Ký bởi:", "Date:": "Ngày ký:", "Reason:": "Lý do:", "Location:": "Địa điểm:", "Organisation:": "Tổ chức:" };
+const vi = { "Signed by:": "Người ký:", "Date:": "Ngày ký:", "Reason:": "Lý do:", "Location:": "Địa điểm:", "Organisation:": "Tổ chức:" };
 const inside = (box, area) => box.x >= area.x - 1e-6 && box.y >= area.y - 1e-6 && box.x + box.w <= area.x + area.w + 1e-6 && box.y + box.h <= area.y + area.h + 1e-6;
 
 test("appearance: the lines follow the check boxes, in a fixed order, in the language of the interface", () => {
   assert.deepEqual(detailLines({ show: DEFAULT_SHOW, values: VALUES }).map((line) => line.text), ["Signed by: Nguyễn Văn An", "Date: 20/11/2026 14:03:05 GMT+7"]);
   const all = detailLines({ show: ALL, values: VALUES, t: (text) => vi[text] || text });
   assert.deepEqual(all.map((line) => line.key), ["name", "date", "reason", "location", "organisation"]);
-  assert.deepEqual(all.map((line) => line.text), ["Ký bởi: Nguyễn Văn An", "Ngày ký: 20/11/2026 14:03:05 GMT+7", "Lý do: Tôi phê duyệt tài liệu này", "Địa điểm: Hà Nội", "Tổ chức: ANS Network"]);
+  assert.deepEqual(all.map((line) => line.text), ["Người ký: Nguyễn Văn An", "Ngày ký: 20/11/2026 14:03:05 GMT+7", "Lý do: Tôi phê duyệt tài liệu này", "Địa điểm: Hà Nội", "Tổ chức: ANS Network"]);
   // labels off: the values alone
   assert.deepEqual(detailLines({ show: { ...ALL, labels: false }, values: VALUES }).map((line) => line.text), Object.values(VALUES));
   // a detail without a value is left out, and white space is tidied
@@ -87,6 +87,49 @@ test("appearance: the largest font size at which every line fits; fewer rows rat
   assert.ok(tiny.text.rows.length >= 1 && tiny.text.rows.every((row) => row.y <= 36 && row.x + row.width <= 72), JSON.stringify(tiny.text.rows));
 });
 
+// owner#5: the signer's name is never broken across rows while a readable size keeps it whole
+test("appearance: the signer's name shrinks before it wraps (owner#5)", () => {
+  const lines = detailLines({ show: DEFAULT_SHOW, values: VALUES, t: (text) => vi[text] || text });
+  const rowsHolding = (layout, text) => layout.text.rows.filter((row) => row.text.includes(text));
+  // the box of the review: 200 x 90 pt with a picture. "Người ký: Nguyễn Văn An" is wider than the text column at 11 pt
+  const boxed = layoutAppearance({ width: 200, height: 90, layout: "imageAndDetails", image: { width: 400, height: 100 }, lines, measure });
+  assert.equal(rowsHolding(boxed, lines[0].text).length, 1, JSON.stringify(boxed.text.rows.map((row) => row.text)));
+  assert.ok(!boxed.text.rows.some((row) => row.text === "An"), "never a lone part of the name");
+  assert.equal(boxed.text.clipped, false);
+  assert.ok(boxed.text.size >= 6, `readable: ${boxed.text.size}`);
+  assert.ok(boxed.text.rows.every((row) => row.x + row.width <= 200 && row.x >= boxed.image.x + boxed.image.w), "inside the text column");
+  // the same at the default size, and without a picture
+  for (const [width, height, image] of [[180, 60, { width: 400, height: 100 }], [180, 60, null], [120, 40, null]]) {
+    const layout = layoutAppearance({ width, height, layout: "imageAndDetails", image, lines, measure });
+    assert.equal(rowsHolding(layout, "Nguyễn Văn An").length, 1, `${width} x ${height}: ${JSON.stringify(layout.text.rows.map((row) => row.text))}`);
+  }
+  // a narrow stamp where label and name do not fit on one row at a readable size: the label stands on its own row
+  // and the name stays whole
+  // (60 pt: 52.8 pt for the text, "Người ký: Nguyễn Văn An" needs 69 pt at 6 pt)
+  const narrow = layoutAppearance({ width: 60, height: 60, layout: "detailsOnly", lines: lines.slice(0, 1), measure });
+  assert.deepEqual(narrow.text.rows.map((row) => row.text), ["Người ký:", "Nguyễn Văn An"]);
+  assert.ok(narrow.text.size >= 6);
+  // other details still wrap: a long reason does not shrink the whole stamp to nothing
+  const wordy = detailLines({ show: { ...DEFAULT_SHOW, reason: true }, values: { ...VALUES, reason: "Tôi phê duyệt tài liệu này và đồng ý với toàn bộ nội dung" }, t: (text) => vi[text] || text });
+  const long = layoutAppearance({ width: 180, height: 60, layout: "detailsOnly", lines: wordy, measure });
+  assert.ok(long.text.size >= 6, String(long.text.size));
+  assert.ok(long.text.rows.length > wordy.length, "the reason wraps");
+  // a name that cannot stay whole even at the smallest readable size still fits the stamp somehow (the old rule)
+  const huge = layoutAppearance({ width: 72, height: 36, layout: "detailsOnly", lines: detailLines({ show: DEFAULT_SHOW, values: { ...VALUES, name: "Nguyễn Thị Phương Thảo Ánh Dương Hoàng Long" } }), measure });
+  assert.ok(huge.text.rows.length >= 1 && huge.text.rows.every((row) => row.x + row.width <= 72 + 1e-6));
+});
+
+test("appearance: without a picture the details take the whole stamp, also in the default layout (owner#5)", () => {
+  const lines = detailLines({ show: DEFAULT_SHOW, values: VALUES, t: (text) => vi[text] || text });
+  for (const [width, height] of [[180, 60], [200, 90], [90, 120]]) {
+    const layout = layoutAppearance({ width, height, layout: "imageAndDetails", image: null, lines, measure });
+    const pad = Math.min(6, Math.max(1.5, Math.min(width, height) * 0.06));
+    assert.equal(layout.image, null);
+    assert.ok(layout.text.rows.every((row) => Math.abs(row.x - pad) < 1e-6), `the rows start at the left edge of the stamp: ${JSON.stringify(layout.text.rows)}`);
+    assert.ok(Math.max(...layout.text.rows.map((row) => row.x + row.width)) > width / 2, "and use its width");
+  }
+});
+
 test("appearance: a layout that asks for what is not there falls back; nothing at all is empty", () => {
   const lines = [{ text: "Signed by: An" }];
   const image = { width: 200, height: 100 };
@@ -109,4 +152,36 @@ test("appearance: a layout that asks for what is not there falls back; nothing a
   assert.equal(appearanceIsEmpty({ layout: "detailsOnly", hasImage: true, lines: [] }), true);
   assert.equal(appearanceIsEmpty({ layout: "imageAndDetails", hasImage: false, lines: [] }), true);
   assert.equal(appearanceIsEmpty({ layout: "imageAndDetails", hasImage: false, lines }), false);
+});
+
+// signing#7 of the second review: a small rectangle drops ticked details and shrinks the text; steps 3 and 4 say
+// which details are left out and when the text is below a readable size (stampFit, StampFitHint.jsx)
+test("appearance: the details a small rectangle leaves out or cuts off are named, and text below 6 pt is reported", () => {
+  const name = "Nguyễn Hoàng Phương Thảo Trần Thị Bích Ngọc Ánh";
+  const lines = detailLines({ show: ALL, values: { ...VALUES, name, reason: "Tôi phê duyệt tài liệu này và xác nhận rằng toàn bộ nội dung là chính xác", location: "Thành phố Hồ Chí Minh, Việt Nam" }, t: (text) => vi[text] || text });
+  // S2 of the review: 72 x 36 pt, every detail ticked
+  const tiny = layoutAppearance({ width: 72, height: 36, layout: "detailsOnly", lines, measure });
+  assert.equal(tiny.text.clipped, true);
+  assert.ok(tiny.text.dropped.includes("organisation"), `the organisation is not in the stamp: ${JSON.stringify(tiny.text.dropped)}`);
+  const shown = new Set(tiny.text.rows.map((row) => row.key));
+  for (const key of tiny.text.dropped) {
+    // a dropped detail lost at least one of its rows
+    const all = lines.find((line) => line.key === key);
+    const rowsOf = tiny.text.rows.filter((row) => row.key === key).map((row) => row.text).join(" ");
+    assert.ok(!shown.has(key) || rowsOf !== all.text, key);
+  }
+  assert.deepEqual(stampFit({ fontSize: tiny.text.size, dropped: tiny.text.dropped }), { dropped: DETAIL_KEYS.filter((key) => tiny.text.dropped.includes(key)), small: true, fontSize: FONT_SIZE_LIMITS.min });
+
+  // everything fits, but only at a size below the readable one
+  const small = layoutAppearance({ width: 72, height: 36, layout: "detailsOnly", lines: detailLines({ show: ALL, values: VALUES }), measure });
+  assert.equal(small.text.clipped, false);
+  assert.deepEqual(small.text.dropped, []);
+  assert.ok(small.text.size < READABLE_FONT_SIZE, String(small.text.size));
+  assert.deepEqual(stampFit({ fontSize: small.text.size, dropped: [] }), { dropped: [], small: true, fontSize: small.text.size });
+
+  // a stamp that fits at a readable size says nothing; neither does one without text
+  const fine = layoutAppearance({ width: 200, height: 90, layout: "detailsOnly", lines: detailLines({ show: DEFAULT_SHOW, values: VALUES }), measure });
+  assert.equal(stampFit({ fontSize: fine.text.size, dropped: fine.text.dropped }), null);
+  assert.equal(stampFit({ fontSize: null, dropped: [] }), null);
+  assert.equal(stampFit(null), null);
 });

@@ -20,6 +20,7 @@ export default {
   "Add pages to this document": "Thêm trang vào tài liệu này",
   "Open instead of this document": "Mở thay cho tài liệu này",
   "Opening…": "Đang mở…",
+  "Applying what you typed…": "Đang áp dụng nội dung bạn vừa nhập…",
   "Opened {count} files as one document ({pages} pages)": "Đã mở {count} tệp thành một tài liệu ({pages} trang)",
   "Files added: {count}. Pages added: {pages}.": "Số tệp đã thêm: {count}. Số trang đã thêm: {pages}.",
   "Only PDF files can be opened here.": "Chỉ có thể mở tệp PDF tại đây.",
@@ -54,11 +55,11 @@ export default {
 
   // search
   "Search in document": "Tìm trong tài liệu",
-  "Searches the text of the original pages. Text you added is not searched.": "Tìm trong văn bản của các trang gốc. Văn bản bạn thêm vào chưa được tìm.",
+  "Searches the text of the original pages. Text you added is not searched.": "Tìm trong văn bản của các trang gốc. Văn bản bạn thêm vào không được tìm.",
   "No results": "Không có kết quả",
   "Search options": "Tùy chọn tìm kiếm",
   "Match case": "Phân biệt hoa thường",
-  "Whole words": "Toàn bộ từ",
+  "Whole words": "Khớp nguyên từ",
   "Match diacritics": "Phân biệt dấu",
   "Close search": "Đóng tìm kiếm",
 
@@ -127,20 +128,20 @@ export default {
   "Extract options": "Tùy chọn trích xuất",
   "Use the file as it is": "Dùng tệp nguyên trạng",
   "Go back": "Quay lại",
-  "Text that will be exported as pictures": "Văn bản sẽ được xuất thành hình ảnh",
+  "Text that will be exported as images": "Văn bản sẽ được xuất thành hình ảnh",
   "Redaction permanently removes the marked content from the downloaded file. It cannot be recovered from that file. Your original file is not changed.":
     "Che dữ liệu sẽ xóa vĩnh viễn nội dung đã đánh dấu khỏi tệp tải xuống và không thể khôi phục từ tệp đó. Tệp gốc của bạn không bị thay đổi.",
   "Redaction permanently removes the marked content from the file that is created. It cannot be recovered from that file. Your original file is not changed.":
     "Che dữ liệu sẽ xóa vĩnh viễn nội dung đã đánh dấu khỏi tệp được tạo ra và không thể khôi phục từ tệp đó. Tệp gốc của bạn không bị thay đổi.",
-  "A blurred area is replaced by a blurred picture of it: the content under it is removed as well.": "Vùng làm mờ được thay bằng một hình ảnh đã làm mờ của chính nó: nội dung bên dưới cũng bị xóa.",
+  "A blurred area is replaced by a blurred image of it: the content under it is removed as well.": "Vùng làm mờ được thay bằng một hình ảnh đã làm mờ của chính nó: nội dung bên dưới cũng bị xóa.",
   "In the editor the marks stay pending, so you can still correct them and create the file again.": "Trong trình chỉnh sửa, các vùng đã đánh dấu vẫn ở trạng thái chờ áp dụng nên bạn vẫn có thể chỉnh lại rồi tạo tệp lần nữa.",
   "Areas that will be redacted: {count}": "Số vùng sẽ bị che: {count}",
   "Areas that will be blurred: {count}": "Số vùng sẽ được làm mờ: {count}",
   "Pages with marked areas: {count}": "Số trang có vùng đã đánh dấu: {count}",
   "Text lines you replaced: {count}": "Số dòng văn bản bạn đã thay: {count}",
-  "1 text box contains characters that none of the editor's fonts can write ({characters}). It will be put into the file as a picture: its text cannot be selected or searched there.":
+  "1 text box contains characters that none of the editor's fonts can write ({characters}). It will be put into the file as an image: its text cannot be selected or searched there.":
     "1 hộp văn bản có ký tự mà không phông chữ nào của trình chỉnh sửa viết được ({characters}). Hộp này sẽ được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của nó trong tệp.",
-  "{count} text boxes contain characters that none of the editor's fonts can write ({characters}). They will be put into the file as pictures: their text cannot be selected or searched there.":
+  "{count} text boxes contain characters that none of the editor's fonts can write ({characters}). They will be put into the file as images: their text cannot be selected or searched there.":
     "{count} hộp văn bản có ký tự mà không phông chữ nào của trình chỉnh sửa viết được ({characters}). Các hộp này sẽ được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của chúng trong tệp.",
   "The existing signature is not kept in the edited copy.": "Chữ ký số hiện có không được giữ lại trong bản đã chỉnh sửa.",
   "The {count} existing signatures are not kept in the edited copy.": "{count} chữ ký số hiện có không được giữ lại trong bản đã chỉnh sửa.",
@@ -154,7 +155,7 @@ export default {
 
   // the built file still holds something the user removed (ExportReviewDialog)
   "Removed content is still in the file": "Nội dung đã xóa vẫn còn trong tệp",
-  "The file was created, but it has not been handed out yet. Something you removed can still be found in it:": "Tệp đã được tạo nhưng chưa được giao cho bạn. Trong tệp vẫn còn tìm thấy nội dung bạn đã xóa:",
+  "The file was created, but it has not been downloaded yet. Something you removed can still be found in it:": "Tệp đã được tạo nhưng chưa được tải xuống. Trong tệp vẫn còn tìm thấy nội dung bạn đã xóa:",
   "1 text line you replaced could only be covered (page {pages}): the old text is hidden under the new text, but it is still in the file.":
     "1 dòng văn bản bạn đã thay chỉ có thể được che phủ (trang {pages}): văn bản cũ bị ẩn dưới văn bản mới nhưng vẫn còn trong tệp.",
   "{count} text lines you replaced could only be covered (pages {pages}): the old text is hidden under the new text, but it is still in the file.":
@@ -170,6 +171,16 @@ export default {
   "Leave the bookmarks out of the file": "Không đưa dấu trang vào tệp",
   "Text you redacted also appears in the document properties, such as the title or the author (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong thuộc tính tài liệu, chẳng hạn tiêu đề hoặc tác giả (số vị trí: {count}).",
   "Leave the document properties out of the file": "Không đưa thuộc tính tài liệu vào tệp",
+  "Text you redacted also appears in form fields: in their names, hints or values (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong các trường biểu mẫu: trong tên, gợi ý hoặc giá trị của trường (số vị trí: {count}).",
+  "Text you redacted also appears in comments or notes of the document (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong các ghi chú hoặc chú thích của tài liệu (số vị trí: {count}).",
+  "Text you redacted also appears in the addresses of links (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong địa chỉ của các liên kết (số vị trí: {count}).",
+  "Text you redacted also appears in attached files or in their names (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong các tệp đính kèm hoặc trong tên của chúng (số vị trí: {count}).",
+  "Text you redacted also appears in the accessibility tags of the document (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong các thẻ hỗ trợ tiếp cận của tài liệu (số vị trí: {count}).",
+  "Text you redacted also appears in other hidden parts of the file, such as scripts or the names of places in the document (places: {count}).": "Văn bản bạn đã che còn xuất hiện trong các phần ẩn khác của tệp, chẳng hạn mã kịch bản hoặc tên các vị trí trong tài liệu (số vị trí: {count}).",
+  "Leave the form fields out of the file (the fields and what is filled in them disappear from the pages)": "Không đưa các trường biểu mẫu vào tệp (các trường và nội dung đã điền sẽ biến mất khỏi các trang)",
+  "Leave the attached files out of the file": "Không đưa các tệp đính kèm vào tệp",
+  "The editor cannot remove it there. Remove it with another PDF program before you share the file.": "Trình chỉnh sửa không thể xóa nội dung ở đó. Hãy xóa bằng một chương trình PDF khác trước khi chia sẻ tệp.",
+  "Found there: {pieces}": "Tìm thấy ở đó: {pieces}",
   "Choose what the editor should do about it. The file is then created again.": "Hãy chọn cách trình chỉnh sửa xử lý. Sau đó tệp sẽ được tạo lại.",
   "The editor cannot remove this for you. Cancel to change the document first, or continue if this is acceptable.": "Trình chỉnh sửa không thể xóa phần này giúp bạn. Hãy hủy để sửa tài liệu trước, hoặc tiếp tục nếu bạn chấp nhận.",
   "Apply and create the file again": "Áp dụng và tạo lại tệp",
@@ -193,8 +204,8 @@ export default {
   "The lines you replaced were covered.": "Các dòng bạn đã thay đã được che phủ.",
   "1 replaced text line was only covered: its old text is still in the file.": "1 dòng văn bản đã thay chỉ được che phủ: văn bản cũ vẫn còn trong tệp.",
   "{count} replaced text lines were only covered: their old text is still in the file.": "{count} dòng văn bản đã thay chỉ được che phủ: văn bản cũ vẫn còn trong tệp.",
-  "1 text box was put into the file as a picture: its text cannot be selected or searched there.": "1 hộp văn bản đã được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của nó trong tệp.",
-  "{count} text boxes were put into the file as pictures: their text cannot be selected or searched there.": "{count} hộp văn bản đã được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của chúng trong tệp.",
+  "1 text box was put into the file as an image: its text cannot be selected or searched there.": "1 hộp văn bản đã được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của nó trong tệp.",
+  "{count} text boxes were put into the file as images: their text cannot be selected or searched there.": "{count} hộp văn bản đã được đưa vào tệp dưới dạng hình ảnh: không thể chọn hoặc tìm kiếm văn bản của chúng trong tệp.",
   "Check the result before you share the file.": "Hãy kiểm tra kết quả trước khi chia sẻ tệp.",
   "Open the downloaded file in a new tab": "Mở tệp đã tải xuống trong thẻ mới",
   "Open the created file in a new tab": "Mở tệp vừa tạo trong thẻ mới",
@@ -203,13 +214,13 @@ export default {
   "No file was created: nothing was downloaded.": "Không có tệp nào được tạo: không có gì được tải xuống.",
   "No file was created: nothing was printed.": "Không có tệp nào được tạo: không có gì được in.",
   "No file was created.": "Không có tệp nào được tạo.",
-  "The editor checks every file before it hands it out. This file did not pass the check, so it was discarded.": "Trình chỉnh sửa kiểm tra mọi tệp trước khi giao cho bạn. Tệp này không qua được bước kiểm tra nên đã bị hủy bỏ.",
+  "The editor checks every file before it lets you download it. This file did not pass the check, so it was discarded.": "Trình chỉnh sửa kiểm tra mọi tệp trước khi cho tải xuống. Tệp này không qua được bước kiểm tra nên đã bị hủy bỏ.",
   "Try with the marked pages as images": "Thử lại với các trang đã đánh dấu chuyển thành ảnh",
 
   // signed and restricted documents
   "This document is signed": "Tài liệu này đã được ký",
-  "Editing it will invalidate {count} existing signatures. The signed original file is not changed.": "Chỉnh sửa sẽ làm {count} chữ ký hiện có mất hiệu lực. Tệp gốc đã ký không bị thay đổi.",
-  "Editing it will invalidate the existing signature. The signed original file is not changed.": "Chỉnh sửa sẽ làm chữ ký hiện có mất hiệu lực. Tệp gốc đã ký không bị thay đổi.",
+  "The copy you download will no longer carry the {count} signatures or their visible boxes. The signed original file is not changed.": "Bản sao bạn tải xuống sẽ không còn {count} chữ ký số và các khung chữ ký hiển thị trên trang. Tệp gốc đã ký không bị thay đổi.",
+  "The copy you download will no longer carry the signature or its visible box. The signed original file is not changed.": "Bản sao bạn tải xuống sẽ không còn chữ ký số và khung chữ ký hiển thị trên trang. Tệp gốc đã ký không bị thay đổi.",
   "Edit anyway": "Vẫn chỉnh sửa",
   "Changes restricted by the author": "Tác giả giới hạn chỉnh sửa",
   "Password-protected": "Có mật khẩu bảo vệ",
@@ -225,7 +236,7 @@ export default {
   // document properties
   "This document": "Tài liệu này",
   "Name of the download": "Tên tệp tải xuống",
-  "Pages that come from no file": "Số trang không thuộc tệp nào",
+  "Pages added in the editor": "Số trang thêm trong trình chỉnh sửa",
   "File size": "Dung lượng tệp",
   "Author": "Tác giả",
   "Subject": "Chủ đề",
@@ -257,7 +268,7 @@ export default {
   "Leave the editor?": "Rời khỏi trình chỉnh sửa?",
   "You have changes that were not downloaded. Leave anyway?": "Bạn có thay đổi chưa tải xuống. Vẫn rời khỏi trang?",
   "Stay": "Ở lại",
-  "Leave without downloading": "Rời đi, không tải xuống",
+  "Leave without downloading": "Rời đi mà không tải xuống",
   "Download and leave": "Tải xuống rồi rời đi",
 
   // password prompt
@@ -271,7 +282,7 @@ export default {
     "Trang này không được mở qua kết nối bảo mật (https) nên không dùng được tính năng ký số. Các tính năng khác vẫn hoạt động.",
 
   // what a screen reader hears when the view changes
-  "Page {page} of {count}": "Trang {page} trên {count}",
+  "Page {page} of {count}": "Trang {page}/{count}",
   "Zoom {percent}%": "Thu phóng {percent}%",
 
   // a browser that cannot run the editor

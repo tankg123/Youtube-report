@@ -6,7 +6,7 @@
 // into glyphs and looked the widths up in ITS font objects) and replays only the text-positioning arithmetic
 // of pdf.js' canvas backend (showText, showType3Text, moveText, setTextMatrix ... of pdfjs-dist 6.5.438).
 //
-//   pageGlyphs(page, pdfjs, { annotations, styles, compact })
+//   pageGlyphs(page, pdfjs, { annotations, styles, compact, fontWait, signal })
 //     -> { glyphs: [{ quad, core, origin, axisX, axisY, unicode, fontName, fontMissing, space, zeroWidth, invisible,
 //                     clip, vertical, inAnnotation, size }], styles, operatorCount, signature, packed }
 //   compact: true = the page is only COMPARED with another reading of it (a page without marks, hundreds of
@@ -27,10 +27,22 @@
 // caller does not pass them, PDFJS_CONSTANTS (the numbers of the pinned pdfjs-dist 6.5.438, guarded by a
 // test against the installed package) is used. Only the base font properties of pdf.js are read (bbox,
 // fontMatrix, isType3Font, vertical): `fontExtraProperties` need not be set when the document is opened.
+//
+// FONTS THAT ARRIVE LATE. pdf.js puts a font into page.commonObjs only after its FontFace has loaded on the
+// main thread, and that can come AFTER getOperatorList() resolved (Firefox does it often for a standard font
+// that is not embedded). A reading therefore first waits for every font its operators set (setFont, the /Font
+// entry of an ExtGState): a font that is merely pending is never read as "no font" (all its glyphs would be
+// missing from the reading, and the verifier would see text that was lost or added). A font that has not
+// arrived after `fontWait` ms (FONT_WAIT_MS) ends the reading with PdfEditorError("REDACT_FONT_NOT_LOADED",
+// { page }): no reading with a silent gap is ever returned. The wait ends at once with PdfEditorError("CANCELLED")
+// when `signal` (the AbortSignal of the job) aborts (round 4, M24: Cancel was ignored for the whole wait).
+import { CANCELLED, PdfEditorError, throwIfAborted } from "../errors.js";
 import { mul, apply, IDENTITY, GLYPH_RULE } from "./pdfAccess.js";
 
 const DEFAULT_ASCENT = 0.8;
 const DEFAULT_DESCENT = -0.2;
+/** How long a reading waits for pdf.js to resolve a font of its page (ms). */
+export const FONT_WAIT_MS = 10000;
 
 /** OPS and AnnotationMode of pdfjs-dist 6.5.438, restricted to what this engine reads. */
 export const PDFJS_CONSTANTS = Object.freeze({
@@ -106,17 +118,67 @@ function packedGlyphs() {
   };
 }
 
+/** The names of the fonts the operators of a page set: setFont, and the /Font entry of an ExtGState. */
+function fontNamesOf(fnArray, argsArray, OPS) {
+  const names = new Set();
+  for (let i = 0; i < fnArray.length; i++) {
+    if (fnArray[i] === OPS.setFont) names.add(argsArray[i]?.[0]);
+    else if (fnArray[i] === OPS.setGState && Array.isArray(argsArray[i]?.[0])) {
+      for (const entry of argsArray[i][0]) if (Array.isArray(entry) && entry[0] === "Font" && Array.isArray(entry[1])) names.add(entry[1][0]);
+    }
+  }
+  names.delete(undefined);
+  return names;
+}
+
+/**
+ * Resolves when pdf.js has resolved every font of `names` in page.commonObjs (see the header: fonts that arrive
+ * late); rejects with REDACT_FONT_NOT_LOADED when one is still pending after `fontWait` ms, or when pdf.js
+ * gave up on it; rejects with CANCELLED as soon as `signal` aborts (also when it had aborted before). A page object
+ * without the asynchronous get() of pdf.js is read as it is.
+ */
+async function awaitFonts(page, names, fontWait, signal) {
+  const objs = page.commonObjs;
+  if (!objs || typeof objs.has !== "function" || typeof objs.get !== "function") return;
+  const pending = [...names].filter((name) => typeof name === "string" && !objs.has(name));
+  if (!pending.length) return;
+  const notLoaded = () => new PdfEditorError("REDACT_FONT_NOT_LOADED", { page: Number.isInteger(page.pageNumber) ? page.pageNumber : 0 }, { detail: `${pending.length} font(s) of the page did not arrive within ${fontWait} ms` });
+  let timer = null;
+  let onAbort = null;
+  try {
+    throwIfAborted(signal);
+    await Promise.race([
+      Promise.all(pending.map((name) => new Promise((resolve, reject) => objs.get(name, resolve, () => reject(notLoaded()))))),
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(notLoaded()), fontWait);
+      }),
+      // (pdf.js never settles a pending font when its document is cleaned up: only the signal ends the wait)
+      new Promise((resolve, reject) => {
+        if (typeof signal?.addEventListener !== "function") return;
+        onAbort = () => reject(new PdfEditorError(CANCELLED));
+        signal.addEventListener("abort", onAbort, { once: true });
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * @param page   PDFPageProxy
  * @param pdfjs  the pdf.js namespace (needs OPS and AnnotationMode)
  * @param opts   { annotations: true -> include the appearance streams of annotations, styles: textContent.styles,
- *                 compact: true -> no glyph objects, only the packed record of the header }
+ *                 compact: true -> no glyph objects, only the packed record of the header,
+ *                 fontWait: ms to wait for a font pdf.js has not resolved yet (FONT_WAIT_MS),
+ *                 signal: the AbortSignal of the job, which ends that wait with CANCELLED }
  */
-export async function pageGlyphs(page, pdfjs, { annotations = true, styles, compact = false } = {}) {
+export async function pageGlyphs(page, pdfjs, { annotations = true, styles, compact = false, fontWait = FONT_WAIT_MS, signal } = {}) {
   const { OPS, AnnotationMode } = pdfjs;
   if (!styles) styles = compact ? {} : (await page.getTextContent()).styles;
   const opList = await page.getOperatorList({ annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE });
   const { fnArray, argsArray } = opList;
+  await awaitFonts(page, fontNamesOf(fnArray, argsArray, OPS), fontWait, signal);
   const glyphs = [];
   const packed = compact ? packedGlyphs() : null;
   const stack = [];

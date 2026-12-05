@@ -837,15 +837,42 @@ export function createEditorStore({ measureText = null, now = defaultNow, histor
     emit();
   }
 
-  function markSaved() {
+  /**
+   * The document was handed out as a file. `snapshot`: the state that file was BUILT from (a getState() of this
+   * store, taken when the build read it). A build takes time: what changed meanwhile is not in the file and
+   * stays unsaved work. Without a snapshot the current state counts as saved.
+   */
+  function markSaved(snapshot) {
+    const given = snapshot !== undefined && snapshot !== null;
+    if (given && !(Array.isArray(snapshot.pages) && snapshot.objects && typeof snapshot.objects === "object")) throw fail("MODEL_INVALID_ARGUMENT", { command: "markSaved", argument: "snapshot" });
     const dirty = isDirty();
-    savedDoc = docOf(state);
+    savedDoc = docOf(given ? snapshot : state);
     lastCoalesce = null;
-    if (dirty) emit();
+    if (dirty !== isDirty()) emit();
   }
 
   // only what would be lost counts: pages and objects (a new download name is not unsaved work)
   const isDirty = () => state.pages !== savedDoc.pages || state.objects !== savedDoc.objects;
+
+  /**
+   * A mark of the change that was made last, for an Undo that is offered for ONE change (the button of a
+   * toast: "Object deleted", "1 page deleted"). isLastStep(mark) is true while undo() would take back exactly
+   * that change: nothing was changed since, or everything that was has been undone again. undoStep(mark) undoes
+   * it then and does nothing otherwise: such an Undo must never take back something else.
+   * The mark holds the document before and after the change. The depth of the history would not do: an undo
+   * followed by another change is just as deep, and a different step.
+   */
+  function historyMark() {
+    const top = undoStack[undoStack.length - 1];
+    return Object.freeze({ before: top ? top.doc : null, after: docOf(state) });
+  }
+
+  function isLastStep(mark) {
+    const top = undoStack[undoStack.length - 1];
+    return Boolean(top && mark && mark.before && mark.after) && sameDoc(top.doc, mark.before) && sameDoc(state, mark.after);
+  }
+
+  const undoStep = (mark) => (isLastStep(mark) ? undo() : false);
 
   function getHistoryState() {
     const next = { canUndo: undoStack.length > 0, canRedo: redoStack.length > 0, undoDepth: undoStack.length, redoDepth: redoStack.length, dirty: isDirty() };
@@ -893,6 +920,9 @@ export function createEditorStore({ measureText = null, now = defaultNow, histor
     clearHistory,
     reset,
     getHistoryState,
+    historyMark,
+    isLastStep,
+    undoStep,
     // saving
     markSaved,
     isDirty,

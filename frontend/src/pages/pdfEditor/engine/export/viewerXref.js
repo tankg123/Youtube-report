@@ -21,6 +21,7 @@
 // scan is reproduced as well (mode "scan", see scanAsViewer), because such files are common enough: a
 // download with a damaged end, a file with something in front of its header.
 import { pdfLib } from "../lib.js";
+import { hasTwoReadings, parseObject as scanObject } from "../sign/pdfScan.js";
 import { decodeStreamBytes } from "./content.js";
 import { N, indexOfAscii, latin1 } from "./pdfUtil.js";
 
@@ -98,7 +99,29 @@ export function headerEnd(bytes, at, number, generation) {
   return keyword + 3;
 }
 
-/** The dictionary that starts at `at`, parsed by the library; undefined when it is not one or does not parse. */
+/**
+ * Does the dictionary at `start` hold a token that the library and pdf.js read in two ways (a name that is another
+ * name, a number that is another number: ../sign/pdfScan.js), or one the scanner that knows both readings cannot
+ * read at all?
+ */
+function readInTwoWays(bytes, start) {
+  try {
+    return hasTwoReadings(scanObject(bytes, start));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The dictionary that starts at `at`, parsed by the library; undefined when it is not one or does not parse.
+ * THIS IS THE VIEWER'S SIDE, READ WITH THE WRITER'S PARSER (fix round 6, review 6): that is sound only for a
+ * dictionary both read the same way. "/Ro#236Ft 21 0 R" behind /Root is another /Root for the library and a key
+ * nobody knows for pdf.js; a trailer read so would give the "viewer" of this module the catalog of the writer,
+ * and the two would agree about a document the real viewer never showed. A dictionary with such a token counts as
+ * one that cannot be parsed (the caller answers "unknown", and the file is refused). The trace of robust.js sees
+ * the same tokens where the library's own parse meets the dictionary; this check also covers a section that
+ * stands where that parse does not read (inside the data of a stream).
+ */
 function parseDictAt(bytes, at, context) {
   const start = skipBlank(bytes, at);
   if (bytes[start] !== 0x3c || bytes[start + 1] !== 0x3c) return { start, dict: undefined, end: start };
@@ -106,6 +129,7 @@ function parseDictAt(bytes, at, context) {
     const parser = PDFObjectParser.forBytes(bytes.subarray(start), context, false);
     // parseDict(), not parseObject(): the dictionary alone, whatever follows it
     const dict = parser.parseDict();
+    if (dict instanceof PDFDict && readInTwoWays(bytes, start)) return { start, dict: undefined, end: start, failed: true };
     return { start, dict: dict instanceof PDFDict ? dict : undefined, end: start + parser.bytes.offset(), failed: !(dict instanceof PDFDict) };
   } catch {
     return { start, dict: undefined, end: start, failed: true };

@@ -11,6 +11,7 @@ import { OBJECT_TYPES } from "../src/pages/pdfEditor/model/schema.js";
 import { objectTypeOfKind } from "../src/pages/pdfEditor/model/transform.js";
 import { HINTS } from "../src/pages/pdfEditor/tools/interaction.js";
 import {
+  COMPOSITION_COMBOS,
   OVERRIDDEN_BROWSER,
   RESERVED_BROWSER,
   SCOPES,
@@ -27,11 +28,12 @@ import {
   matchShortcut,
   normaliseCombo,
   overridesBrowser,
+  pressedCombo,
   scopeFor,
   shortcutById,
   shortcutsOfSection
 } from "../src/pages/pdfEditor/tools/keymap.js";
-import { COMMANDS, TOOLS, TOOL_GROUPS, TOOL_MENUS, allIconNames, commandById, toolById, toolsOfGroup, toolsOfMenu } from "../src/pages/pdfEditor/tools/registry.js";
+import { COMMANDS, TOOLS, TOOL_GROUPS, TOOL_MENUS, allIconNames, commandById, toolBlock, toolById, toolsOfGroup, toolsOfMenu } from "../src/pages/pdfEditor/tools/registry.js";
 import { FRONTEND_ROOT, extractKeys, listBilingualFiles } from "./helpers/i18nSource.mjs";
 
 const key = (name, mods = {}) => ({ key: name, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
@@ -78,19 +80,39 @@ test("the tools follow the specification: modes, cursors, what they create in te
     eraser: ["Shift+E", "sticky", "cell", null],
     redact: ["X", "sticky", "crosshair", "redact"],
     blur: ["B", "sticky", "crosshair", "blur"],
+    // E-sign (BRIEF-ESIGN 2.2) extends this table on purpose: first tool of the group "Sign", key K; its box is
+    // the certSign rectangle (the reducer draws it with certSign), so it creates no object of the document
+    esign: ["K", "one-shot", "crosshair", "signatureField"],
     signature: ["S", "one-shot", "copy", "image"],
     certSign: ["C", "one-shot", "crosshair", "signatureField"]
   });
   for (const tool of TOOLS) {
     if (tool.creates !== null && tool.creates !== "signatureField") assert.ok(OBJECT_TYPES.includes(tool.creates), tool.id);
     // the creation kinds of model/transform.js are the tool ids
-    if (tool.creates && tool.id !== "editText" && tool.id !== "certSign") assert.equal(objectTypeOfKind(tool.id), tool.creates, tool.id);
+    if (tool.creates && !["editText", "certSign", "esign"].includes(tool.id)) assert.equal(objectTypeOfKind(tool.id), tool.creates, tool.id);
   }
   assert.deepEqual(TOOLS.filter((tool) => tool.picker).map((tool) => tool.id), ["image", "signature"]);
-  assert.deepEqual(TOOLS.filter((tool) => tool.flow).map((tool) => [tool.id, tool.flow]), [["certSign", "signing"]]);
+  // (extended on purpose for E-sign: a second tool whose button starts a signing drawer)
+  assert.deepEqual(TOOLS.filter((tool) => tool.flow).map((tool) => [tool.id, tool.flow]), [["esign", "signing"], ["certSign", "signing"]]);
   assert.deepEqual(TOOLS.filter((tool) => !tool.edits).map((tool) => tool.id), ["select", "hand"], "the tools that stay enabled on a read-only document");
-  // the two different things called "signature" are two tools with two names
+  // the three different things called "signature" are three tools with three names; E-sign comes first
   assert.notEqual(toolById("signature").label, toolById("certSign").label);
+  assert.notEqual(toolById("esign").label, toolById("signature").label);
+  assert.notEqual(toolById("esign").label, toolById("certSign").label);
+  assert.deepEqual(toolsOfGroup("sign").map((tool) => tool.id), ["esign", "signature", "certSign"]);
+});
+
+// signing#10: on a view-only document "Sign with certificate" stays clickable (its click explains why the file
+// is not signed); every other tool that changes the document is blocked there
+test("which tool-bar buttons a view-only document or no document blocks", () => {
+  const blocks = (state) => Object.fromEntries(TOOLS.map((tool) => [tool.id, toolBlock(tool, state)]));
+  assert.ok(Object.values(blocks({ hasDocument: false, viewOnly: false })).every((block) => block === "noDocument"));
+  assert.ok(Object.values(blocks({ hasDocument: false, viewOnly: true })).every((block) => block === "noDocument"));
+  assert.ok(Object.values(blocks({ hasDocument: true, viewOnly: false })).every((block) => block === null));
+  const viewOnly = blocks({ hasDocument: true, viewOnly: true });
+  // (extended on purpose for E-sign: like "Sign with certificate", its click explains why the file is not signed)
+  assert.deepEqual(Object.keys(viewOnly).filter((id) => viewOnly[id] === null), ["select", "hand", "esign", "certSign"]);
+  assert.ok(Object.keys(viewOnly).filter((id) => !["select", "hand", "esign", "certSign"].includes(id)).every((id) => viewOnly[id] === "viewOnly"));
 });
 
 test("no two shortcuts share a key in the same scope", () => {
@@ -189,6 +211,45 @@ test("matchShortcut resolves events per scope and ignores IME composition", () =
   // IME composition and auto-repeat
   assert.equal(comboFromEvent({ key: "s", isComposing: true }), null);
   assert.equal(comboFromEvent({ key: "Process", keyCode: 229 }), null);
+  // ... with one exception: the three ways out of the document, when the input method did not take the key (it
+  // arrives as itself). Ctrl+S in the middle of a composed word downloads the document (the composed text is
+  // committed first), it never opens the browser's "save page" dialog.
+  const composing = (name, extra = {}) => ({ ...key(name, { ctrlKey: true, ...extra }), isComposing: true });
+  assert.equal(matchShortcut(composing("s"), "text"), "download");
+  assert.equal(matchShortcut(composing("p"), "text"), "print");
+  assert.equal(matchShortcut(composing("o"), "text"), "open");
+  assert.equal(matchShortcut(composing("s", { metaKey: true, ctrlKey: false }), "text", { mac: true }), "download");
+  assert.deepEqual(COMPOSITION_COMBOS, ["Ctrl+S", "Ctrl+P", "Ctrl+O"]);
+  assert.ok(COMPOSITION_COMBOS.every((combo) => overridesBrowser(combo)), "each one replaces a dialog of the browser");
+  // open#10: every other combination the editor takes over from the browser came along (search, zoom,
+  // underline, duplicate ...) and ran in the middle of a composed word. They wait for the input method again.
+  assert.equal(matchShortcut(composing("u"), "text"), null, "underlining in the middle of a composed word");
+  assert.equal(matchShortcut(composing("f"), "text"), null, "the search field would take the keyboard from the word");
+  assert.equal(matchShortcut(composing("g"), "text"), null);
+  assert.equal(matchShortcut(composing("G", { shiftKey: true }), "text"), null);
+  assert.equal(matchShortcut(composing("d"), "selection"), null);
+  for (const zoom of ["=", "+", "-", "0"]) {
+    assert.equal(comboFromEvent(composing(zoom)), null, `Ctrl+${zoom}`);
+    assert.ok(matchShortcut(key(zoom, { ctrlKey: true }), "text"), `Ctrl+${zoom} without a composition`);
+  }
+  assert.equal(matchShortcut(key("u", { ctrlKey: true }), "text"), "underline", "without a composition everything is as before");
+  assert.equal(matchShortcut(key("f", { ctrlKey: true }), "text"), "search");
+  // ... and they do not reach the browser either (its find bar, its page zoom, "view source" in the middle of a
+  // word): the shell asks which combination was pressed, composition or not, and keeps the browser off the
+  // keys the editor took over. Only a key the input method itself took is nobody's business.
+  assert.equal(pressedCombo(composing("f")), "Ctrl+F");
+  assert.equal(pressedCombo(composing("u")), "Ctrl+U");
+  assert.equal(pressedCombo(composing("=")), "Ctrl+=");
+  assert.equal(pressedCombo(composing("s")), "Ctrl+S");
+  assert.equal(pressedCombo(key("f", { ctrlKey: true })), comboFromEvent(key("f", { ctrlKey: true })), "the same answer without a composition");
+  assert.equal(pressedCombo({ key: "Process", keyCode: 229, code: "KeyF", ctrlKey: true, isComposing: true }), null);
+  assert.equal(pressedCombo({ key: "Dead" }), null);
+  assert.equal(pressedCombo(null), null);
+  assert.equal(comboFromEvent(composing("b")), null, "what the browser would not act on waits for the input method");
+  assert.equal(comboFromEvent(composing("z")), null);
+  assert.equal(comboFromEvent(composing("Enter")), null, "Enter belongs to the input method, with or without Ctrl");
+  assert.equal(comboFromEvent({ key: "Process", keyCode: 229, code: "KeyS", ctrlKey: true, isComposing: true }), null, "a key the input method took is not ours");
+  assert.equal(comboFromEvent({ ...key("F3"), isComposing: true }), null, "without the command modifier nothing passes");
   assert.equal(comboFromEvent({ key: "Dead" }), null);
   assert.equal(comboFromEvent({ key: "Shift", shiftKey: true }), null);
   assert.equal(comboFromEvent(null), null);
@@ -255,6 +316,23 @@ test("every label used by tools, commands and shortcuts has a Vietnamese entry",
   assert.equal(translate(shortcutById("tool:blur").label, null, "vi"), "Làm mờ");
 });
 
+// language#5: the page promises that nothing is uploaded, so no label of the editor offers to "upload"
+test("a picture is chosen from the device: no label says Upload", () => {
+  assert.deepEqual([commandById("sigUpload").label, commandById("sigUpload").icon], ["Image", "ImagePlus"]);
+  assert.equal(translate(commandById("sigUpload").label, null, "vi"), "Hình ảnh");
+  const labels = [...TOOL_GROUPS, ...TOOLS, ...TOOL_MENUS, ...COMMANDS, ...SHORTCUTS].map((entry) => entry.label);
+  assert.deepEqual(labels.filter((label) => /upload/i.test(label)), []);
+  assert.deepEqual(labels.map((label) => translate(label, null, "vi")).filter((text) => /tải lên/i.test(text)), []);
+  assert.equal(Object.hasOwn(dictionary, "Upload"), false, "the editor's dictionary no longer carries the key");
+});
+
+// language#4: the overflow menu is "Thao tác khác"; "More actions" belongs to another page ("Thêm thao tác")
+test("the overflow menu is called Other actions, in the editor's own words", () => {
+  assert.equal(commandById("moreActions").label, "Other actions");
+  assert.equal(translate(commandById("moreActions").label, null, "vi"), "Thao tác khác");
+  assert.equal(Object.hasOwn(dictionary, "More actions"), false);
+});
+
 test("Vietnamese wording follows the application's conventions and stays consistent", () => {
   for (const [en, text] of Object.entries(dictionary)) {
     assert.ok(text && text.trim() === text, en);
@@ -306,4 +384,38 @@ test("the dictionary has exactly the texts the editor uses: none missing, none l
   }
   assert.deepEqual([...usedByTools].filter((text) => !hasTranslation(text, "vi")), [], "every tk() text of the tool modules is translated");
   assert.deepEqual(Object.keys(dictionary).filter((text) => !usedByEditor.has(text)), [], "an entry that no source file uses");
+});
+
+// one word for one thing: the English interface of the editor says "image", never "picture" (polish, part B)
+test("no English text of the editor says picture", () => {
+  const files = listBilingualFiles().filter((file) => file.startsWith("src/pages/pdfEditor/"));
+  const used = new Set();
+  for (const file of files) for (const { key: text } of extractKeys(fs.readFileSync(path.join(FRONTEND_ROOT, file), "utf8"))) used.add(text);
+  assert.ok(used.has("Image") && used.size > 500, `the texts of the editor were found (${used.size})`);
+  assert.deepEqual([...used].filter((text) => /picture/i.test(text)), []);
+  const editorDictionaries = NAMESPACES.filter((namespace) => namespace.name.startsWith("pdfEditor"));
+  // extended on purpose (BRIEF-ESIGN 3.4): pdfEditorEsign (the E-sign drawer) and pdfEditorEsignVerify (its check
+  // in the editor) are the sixth and seventh dictionaries of the editor
+  assert.equal(editorDictionaries.length, 7);
+  assert.deepEqual(editorDictionaries.flatMap((namespace) => Object.keys(namespace.entries)).filter((text) => /picture/i.test(text)), []);
+});
+
+// NOTES M4 of the second review: six levels of a signature, with their labels in both languages; the status
+// commands of the registry are the same six (labels and icons as signing/verdict.js shows them)
+test("the status commands are the six levels of a signature, with the labels of NOTES M4", async () => {
+  const { LEVELS, LEVEL_LABELS, LEVEL_ICONS } = await import("../src/pages/pdfEditor/signing/verdict.js");
+  const status = COMMANDS.filter((entry) => entry.id.startsWith("status") && !["statusBusy", "statusEncrypted", "statusCorrupt"].includes(entry.id));
+  const byLabel = new Map(status.map((entry) => [entry.label, entry.icon]));
+  assert.equal(status.length, LEVELS.length);
+  for (const level of LEVELS) assert.equal(byLabel.get(LEVEL_LABELS[level]), LEVEL_ICONS[level], level);
+  const vi = Object.fromEntries(LEVELS.map((level) => [level, translate(LEVEL_LABELS[level], null, "vi")]));
+  assert.deepEqual(vi, {
+    valid: "Hợp lệ",
+    warnings: "Hợp lệ, có cảnh báo",
+    unverified: "Hợp lệ, chưa xác minh người ký",
+    unknown: "Không thể kiểm tra",
+    certificate: "Chứng thư số của người ký không hợp lệ",
+    invalid: "Không hợp lệ"
+  });
+  assert.ok(!/Valid/.test(LEVEL_LABELS.certificate), "the word Valid is not in the label of a certificate that was not valid");
 });

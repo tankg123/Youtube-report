@@ -2,7 +2,8 @@
 // (src/pages/pdfEditor/ui/fileNames.js, ui/pageSize.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FALLBACK_BASE_NAME, OUTPUT_PURPOSES, isImageFile, outputBaseName, outputFileName, pageRangeLabel, pdfFileName, splitFiles } from "../src/pages/pdfEditor/ui/fileNames.js";
+import { setLanguage } from "../src/i18n/index.js";
+import { OUTPUT_PURPOSES, isImageFile, outputBaseName, outputFileName, pageRangeLabel, pdfFileName, splitFiles, untitledBaseName } from "../src/pages/pdfEditor/ui/fileNames.js";
 import { describePageSize, paperFormat } from "../src/pages/pdfEditor/ui/pageSize.js";
 
 test("Download and Print: -edited, or the name itself for the untouched original", () => {
@@ -41,11 +42,32 @@ test("extracts carry their page numbers", () => {
   assert.equal(pageRangeLabel(undefined), "");
 });
 
-test("a document without a usable name still gets a file name", () => {
-  assert.equal(outputBaseName({ fileName: "" }), `${FALLBACK_BASE_NAME}-edited`);
-  assert.equal(outputBaseName({}), `${FALLBACK_BASE_NAME}-edited`);
-  assert.equal(outputBaseName(), `${FALLBACK_BASE_NAME}-edited`);
-  assert.equal(pdfFileName("  "), `${FALLBACK_BASE_NAME}.pdf`);
+// owner#6: a blank document was shown as "Chưa đặt tên" but downloaded as "document-edited.pdf"
+test("a document without a name downloads under the name the editor shows for it, without -edited", () => {
+  try {
+    setLanguage("en");
+    assert.equal(untitledBaseName(), "Untitled");
+    assert.equal(outputBaseName({ fileName: "" }), "Untitled", "it never had a source file to be told apart from");
+    assert.equal(outputBaseName({}), "Untitled");
+    assert.equal(outputBaseName(), "Untitled");
+    assert.equal(outputFileName({ fileName: "  " }), "Untitled.pdf");
+    assert.equal(outputBaseName({ fileName: "", purpose: "print" }), "Untitled");
+    assert.equal(outputBaseName({ fileName: "", original: true }), "Untitled");
+    assert.equal(outputBaseName({ fileName: "", usedRedaction: true }), "Untitled-redacted", "applied marks are still said");
+    assert.equal(outputBaseName({ fileName: "", purpose: "sign" }), "Untitled-signed");
+    assert.equal(outputBaseName({ fileName: "", purpose: "extract", pageNumbers: [2, 3] }), "Untitled-pages-2-3");
+    assert.equal(pdfFileName("  "), "Untitled.pdf", "a name field the user emptied");
+    setLanguage("vi");
+    assert.equal(untitledBaseName(), "Chưa đặt tên");
+    assert.equal(outputFileName({ fileName: "" }), "Chưa đặt tên.pdf");
+    assert.equal(pdfFileName(""), "Chưa đặt tên.pdf");
+    assert.equal(outputFileName({ fileName: "hop-dong" }), "hop-dong-edited.pdf", "a named document is not affected by the language");
+  } finally {
+    setLanguage("en");
+  }
+});
+
+test("file names are cleaned like document names", () => {
   assert.equal(pdfFileName("a/b:c?.pdf"), "a-b-c-.pdf", "characters no file system takes become dashes");
   assert.equal(pdfFileName("report-edited"), "report-edited.pdf");
   assert.deepEqual(OUTPUT_PURPOSES, ["download", "print", "sign", "extract"]);

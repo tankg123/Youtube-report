@@ -2,10 +2,10 @@
 // through, and who runs it: a feature, the kernel's actions, the tool switch or the interaction reducer.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REDUCER_SHORTCUTS } from "../src/pages/pdfEditor/tools/interaction.js";
+import { GESTURE_SHORTCUTS, REDUCER_SHORTCUTS, gestureRunning, initialState, step } from "../src/pages/pdfEditor/tools/interaction.js";
 import { SHORTCUTS, shortcutById } from "../src/pages/pdfEditor/tools/keymap.js";
 import { TOOLS } from "../src/pages/pdfEditor/tools/registry.js";
-import { KERNEL_COMMANDS, isControlCombo, keyContext, resolveKey, routeOf, runCommand } from "../src/pages/pdfEditor/ui/keyCommands.js";
+import { KERNEL_COMMANDS, blockedByGesture, isControlCombo, keyContext, resolveKey, routeOf, runCommand } from "../src/pages/pdfEditor/ui/keyCommands.js";
 
 const key = (name, mods = {}) => ({ key: name, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
 const ctrl = (name, mods = {}) => key(name, { ctrlKey: true, ...mods });
@@ -197,10 +197,59 @@ test("resolveKey: nothing while an input method composes, on auto-repeat of sing
   const viewer = keyContext({});
   assert.equal(resolveKey({ ...key("v"), isComposing: true }, viewer), null);
   assert.equal(resolveKey({ ...key("Process"), keyCode: 229 }, viewer), null);
+  // Ctrl+S in the middle of a composed word is still Download (and the browser's own Ctrl+S is prevented)
+  const whileComposing = resolveKey({ ...ctrl("s"), isComposing: true }, keyContext({ textBox: true }));
+  assert.deepEqual([whileComposing.id, whileComposing.scope, whileComposing.preventDefault], ["download", "text", true]);
   assert.equal(resolveKey({ ...key("v"), repeat: true }, viewer), null);
   assert.equal(resolveKey(key("v"), viewer, { singleKeys: false }), null);
   assert.equal(resolveKey(ctrl("s"), viewer, { singleKeys: false }).id, "download", "the switch only concerns single keys");
   assert.equal(resolveKey(key("v"), null), null);
+});
+
+// privacy#2 / NOTES M2: Ctrl+S during the drag of a redaction mark handed out the file without the mark.
+test("while a pointer gesture runs only the keys of the gesture run; Ctrl+S, Ctrl+P and Ctrl+O are swallowed", () => {
+  const press = { type: "pointerdown", pageId: "p1", x: 10, y: 10, button: 0, pointerType: "mouse", target: { kind: "page" } };
+  const drawing = step(step({ ...initialState(), tool: "redact" }, press).state, { type: "pointermove", x: 120, y: 40 }).state;
+  assert.equal(drawing.mode, "drawing");
+  const viewer = keyContext({});
+  for (const event of [ctrl("s"), ctrl("p"), ctrl("o")]) {
+    const resolved = resolveKey(event, viewer);
+    assert.equal(blockedByGesture(resolved.id, drawing), true, resolved.id);
+    assert.equal(resolved.preventDefault, true, `${resolved.id}: the browser's own dialog must not open instead`);
+    assert.equal(blockedByGesture(resolved.id, initialState()), false, `${resolved.id}: runs as always when nothing is dragged`);
+  }
+  // nothing else pulls the document away under the pointer either
+  for (const id of ["undo", "redo", "tool:select", "tool:text", "delete", "paste", "selectAll", "nudge", "organise", "search", "tempHand", "closeDocument"]) {
+    assert.equal(blockedByGesture(id, drawing), true, id);
+  }
+  // the key of the gesture itself: Escape gives it up, as before
+  assert.deepEqual(GESTURE_SHORTCUTS, ["escape"]);
+  assert.equal(blockedByGesture("escape", drawing), false);
+  assert.ok(GESTURE_SHORTCUTS.every((id) => REDUCER_SHORTCUTS.includes(id)), "they go to the reducer, which ends the gesture");
+
+  // every state between a press and its release counts
+  const pressed = step({ ...initialState(), selection: ["o1"] }, { ...press, target: { kind: "object", id: "o1", type: "rect" } }).state;
+  const moving = step(pressed, { type: "pointermove", x: 90, y: 90 }).state;
+  const resizing = step({ ...initialState(), selection: ["o1"] }, { ...press, target: { kind: "handle", id: "o1", handle: "se" } }).state;
+  const erasing = step({ ...initialState(), tool: "eraser" }, press).state;
+  const placed = step({ ...initialState(), tool: "image", mode: "placing", gesture: { payload: "asset", at: null } }, press).state;
+  assert.deepEqual([pressed.mode, moving.mode, resizing.mode, erasing.mode, placed.mode], ["pressing", "moving", "resizing", "erasing", "placing"]);
+  for (const state of [pressed, moving, resizing, erasing, placed]) {
+    assert.equal(gestureRunning(state), true, state.mode);
+    assert.equal(blockedByGesture("download", state), true, state.mode);
+  }
+  // not gestures: a picture that only follows the pointer, a text box that is being typed in, Space held
+  const following = { ...initialState(), tool: "image", mode: "placing", gesture: { payload: "asset", at: null } };
+  const typing = { ...initialState(), tool: "text", mode: "editingText", editingId: "$new" };
+  for (const state of [initialState(), following, typing, { ...initialState(), spaceHeld: true }, null]) {
+    assert.equal(gestureRunning(state), false);
+    assert.equal(blockedByGesture("download", state), false);
+  }
+  // and every way a gesture ends takes the block away: release, cancel, Escape
+  assert.equal(gestureRunning(step(drawing, { type: "pointerup", x: 120, y: 40 }).state), false);
+  assert.equal(gestureRunning(step(drawing, { type: "pointercancel" }).state), false);
+  assert.equal(gestureRunning(step(moving, { type: "shortcut", id: "escape", phase: "down" }).state), false);
+  assert.equal(gestureRunning(step(placed, { type: "pointercancel" }).state), false, "the picture is back on the pointer");
 });
 
 test("resolveKey: text fields keep their keys, except the shortcuts that work everywhere", () => {

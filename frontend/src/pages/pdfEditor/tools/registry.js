@@ -17,8 +17,8 @@
 //   menu      the menu button it is listed under (TOOL_MENUS)
 //   picker    true: choosing the tool first opens a picker (a file, a saved signature); the reducer answers
 //             with an "openPicker" effect and waits for a "placeReady" event
-//   flow      "signing": the tool-bar button starts the certificate signing drawer; the tool itself is only
-//             activated for its position step
+//   flow      "signing": the tool-bar button starts a signing drawer (certificate, or E-sign); the reducer is only
+//             given a tool for the position step (certSign: the rectangle of both)
 //   edits     false for the tools that never change the document (they stay enabled on a read-only document)
 import { tk } from "../../../i18n/index.js";
 
@@ -51,6 +51,9 @@ export const TOOLS = Object.freeze([
   tool({ id: "redact", group: "protect", label: tk("Redact"), icon: "EyeOff", key: "X", mode: "sticky", cursor: "crosshair", creates: "redact" }),
   tool({ id: "blur", group: "protect", label: tk("Blur"), icon: "Droplets", key: "B", mode: "sticky", cursor: "crosshair", creates: "blur" }),
 
+  // E-sign (Ký điện tử): a signature box and a certificate of signing made by the system, no certificate needed;
+  // first in the group, it is what most people want (signing/esign/). Its box is the certSign rectangle.
+  tool({ id: "esign", group: "sign", label: tk("E-sign"), icon: "PenLine", key: "K", mode: "one-shot", cursor: "crosshair", creates: "signatureField", flow: "signing" }),
   tool({ id: "signature", group: "sign", label: tk("Signature"), icon: "Signature", key: "S", mode: "one-shot", cursor: "copy", creates: "image", picker: true }),
   tool({ id: "certSign", group: "sign", label: tk("Sign with certificate"), icon: "FileBadge", key: "C", mode: "one-shot", cursor: "crosshair", creates: "signatureField", flow: "signing" })
 ]);
@@ -101,7 +104,8 @@ export const COMMANDS = Object.freeze([
   command("bringForward", tk("Bring forward"), "ArrowUp"),
   command("sendBackward", tk("Send backward"), "ArrowDown"),
   command("sendToBack", tk("Send to back"), "SendToBack"),
-  command("moreActions", tk("More actions"), "EllipsisVertical"),
+  // (language#4: "More actions" is another page's key, "Thêm thao tác", which reads as "add an action")
+  command("moreActions", tk("Other actions"), "EllipsisVertical"),
   // alignment of several objects, as seen on screen (model/selectors.js alignObjects)
   command("alignObjectsLeft", tk("Align left edges"), "AlignStartVertical"),
   command("alignObjectsCenter", tk("Align centres horizontally"), "AlignCenterVertical"),
@@ -136,17 +140,20 @@ export const COMMANDS = Object.freeze([
   // signatures
   command("sigDraw", tk("Draw"), "PenLine"),
   command("sigType", tk("Type it"), "Keyboard"),
-  command("sigUpload", tk("Upload"), "Upload"),
+  // (language#5: a picture is taken from this device, nothing is uploaded; the tab of the signature dialog says so too)
+  command("sigUpload", tk("Image"), "ImagePlus"),
   command("dateStamp", tk("Date"), "CalendarDays"),
   command("chooseP12", tk("Certificate file"), "FileKey2"),
   command("certPassword", tk("Password"), "KeyRound"),
   command("createSelfSigned", tk("Create a self-signed certificate"), "IdCard"),
   command("lockDocument", tk("Lock document after signing"), "Lock"),
-  // status
+  // status: one per level of a signature (signing/verdict.js LEVEL_LABELS, LEVEL_ICONS; a test keeps them equal)
   command("statusValid", tk("Valid"), "CircleCheck"),
+  command("statusWarnings", tk("Valid, with warnings"), "TriangleAlert"),
   command("statusUnverified", tk("Valid, signer not verified"), "TriangleAlert"),
-  command("statusInvalid", tk("Invalid"), "CircleX"),
   command("statusUnknown", tk("Cannot be verified"), "CircleHelp"),
+  command("statusCertificate", tk("Signer's certificate not valid"), "FileWarning"),
+  command("statusInvalid", tk("Invalid"), "CircleX"),
   command("statusBusy", tk("Working…"), "LoaderCircle"),
   command("statusEncrypted", tk("Password required"), "FileLock2"),
   command("statusCorrupt", tk("Could not open this file"), "FileWarning")
@@ -159,6 +166,16 @@ export const toolById = (id) => TOOLS_BY_ID.get(id) ?? null;
 export const commandById = (id) => COMMANDS_BY_ID.get(id) ?? null;
 export const toolsOfGroup = (groupId) => TOOLS.filter((entry) => entry.group === groupId);
 export const toolsOfMenu = (menuId) => TOOLS.filter((entry) => entry.menu === menuId);
+
+/**
+ * Why the tool-bar button of a tool is disabled: "noDocument", "viewOnly" or null (usable). A tool with
+ * flow "signing" is never "viewOnly": its click opens the dialog that says why such a file is not signed.
+ */
+export function toolBlock(entry, { hasDocument, viewOnly }) {
+  if (!hasDocument) return "noDocument";
+  if (viewOnly && entry.edits && entry.flow !== "signing") return "viewOnly";
+  return null;
+}
 
 /** Every icon name the registry uses, sorted. */
 export const allIconNames = () => [...new Set([...TOOLS, ...TOOL_MENUS, ...COMMANDS].map((entry) => entry.icon))].sort();

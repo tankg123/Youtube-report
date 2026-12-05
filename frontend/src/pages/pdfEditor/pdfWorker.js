@@ -113,12 +113,38 @@ export function onPdfWorkerError(listener) {
   };
 }
 
+/** How long the worker is given to answer the requests to close its documents before it is stopped anyway. */
+const TERMINATE_WAIT_MS = 3000;
+
 /**
  * Stops the worker thread (leaving the editor). Close every document first (controller.dispose()): a document
- * that is still open is dead afterwards. The next openPdfDocument() starts a new worker.
+ * that is still open is dead afterwards. The next openPdfDocument() starts a new worker, also while this one
+ * is still waiting to be stopped (a page that is mounted again at once, as under React StrictMode).
+ *
+ * `after`: the promise of controller.dispose(). pdf.js frees what a document left on the page (its fonts in
+ * document.fonts, SVG filters, the caches of the text layer and everything they keep alive) only when the
+ * worker ANSWERS the request to close that document. A worker that is stopped before it answered leaves all
+ * of that behind for the life of the tab, so it is stopped after `after` settled, or after `timeout`
+ * milliseconds when the answer never comes (a worker that crashed).
+ * @param {{ after?: Promise<unknown> | null, timeout?: number }} [options]
+ * @returns {Promise<void>} resolves when the worker was stopped; never rejects
  */
-export function terminatePdfWorker() {
-  if (shared) discard(shared);
+export function terminatePdfWorker({ after = null, timeout = TERMINATE_WAIT_MS } = {}) {
+  const state = shared;
+  if (!state) return Promise.resolve();
+  shared = null;
+  if (!after) {
+    discard(state);
+    return Promise.resolve();
+  }
+  let timer = null;
+  const waited = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeout);
+  });
+  return Promise.race([Promise.resolve(after).catch(() => {}), waited]).then(() => {
+    clearTimeout(timer);
+    discard(state);
+  });
 }
 
 /**

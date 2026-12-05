@@ -25,7 +25,7 @@ import { STAGES } from "./codes.js";
 import { copyPagesSafe, auditOutput, stripXObjectBaggage, externalizePageDicts } from "./copyPages.js";
 import { createDestResolver } from "./dests.js";
 import {
-  DEFAULT_PRODUCER, readInfo, writeInfo, writeXmp, setDocumentId, readCatalogSettings, writeCatalogSettings, readPageLabels,
+  DEFAULT_PRODUCER, readInfo, readEsignDocumentId, writeInfo, writeXmp, setDocumentId, readCatalogSettings, writeCatalogSettings, readPageLabels,
   writePageLabels, rebuildOptionalContent, copyAttachments, listAttachments, resolveUri
 } from "./docSettings.js";
 import { collectGarbage, compactObjectNumbers } from "./gc.js";
@@ -168,7 +168,7 @@ function absoluteAddresses(items, base) {
  * read. The second step exists because the library loses /Info of an encrypted file with a cross-reference
  * stream, while pdf.js reads it.
  */
-function resolveInfo(plan, primary) {
+function resolveInfo(plan, primary, copied = []) {
   const info = {};
   const viewer = (primary && primary.given.info) || {};
   const writer = (primary && primary.info) || {};
@@ -178,6 +178,12 @@ function resolveInfo(plan, primary) {
   }
   const created = [viewer.creationDate, writer.creationDate].find((value) => value instanceof Date && !Number.isNaN(value.getTime()));
   if (created) info.creationDate = created;
+  // the marker of an e-signed source that contributes pages (docSettings.js writeInfo says why it is carried), the
+  // first in the order of the output; not when the plan removes every document property ("" for each key), nor when
+  // the plan says so (plan.esignMarker false: the document E-sign signs, whose flow decides what it follows)
+  const strips = plan.esignMarker === false || (Boolean(plan.info) && INFO_KEYS.every((key) => plan.info[key] === ""));
+  const marked = strips ? null : copied.find((source) => source.esignDocumentId);
+  if (marked) info.esignDocumentId = marked.esignDocumentId;
   return info;
 }
 
@@ -261,6 +267,7 @@ export async function exportDocument(plan) {
             resolver,
             outline: plan.outline === false ? { items: [], count: 0, truncated: false } : readOutline(doc, { resolver, maxItems: plan.limits?.outlineItems }),
             info: readInfo(doc),
+            esignDocumentId: readEsignDocumentId(doc),
             settings: readCatalogSettings(doc),
             labels: plan.pageLabels === false ? null : readPageLabels(doc),
             form: describeAcroForm(doc),
@@ -300,7 +307,17 @@ export async function exportDocument(plan) {
         facts.kept = indices.length;
         facts.copy = source.copy.report;
         const unresolved = source.copy.report.resources.unresolved.length;
-        if (unresolved) report.warnings.push(warning("EXPORT_RESOURCES_NOT_PRUNED", { source: source.id, pages: unresolved }));
+        if (unresolved) {
+          // the output pages that show those source pages (a page that becomes a picture reaches nothing of the
+          // source any more), and whether the proof found what they reach: without an object the parser could
+          // not read, every page of the list REACHES something of a removed page (pruneResources.js verify())
+          const kept = new Set(source.copy.report.resources.unresolved);
+          const pageIndexes = [];
+          plan.pages.forEach((entry, page) => {
+            if (entry.blank === undefined && entry.source === source.id && kept.has(entry.index)) pageIndexes.push(page);
+          });
+          report.warnings.push(warning("EXPORT_RESOURCES_NOT_PRUNED", { source: source.id, pages: unresolved, pageIndexes, certain: !facts.invalidObjects }));
+        }
         if (plan.attachments !== true && source.attachments.length) {
           report.warnings.push(warning("EXPORT_ATTACHMENTS_DROPPED", { source: source.id, files: source.attachments.length }));
         }
@@ -363,7 +380,7 @@ export async function exportDocument(plan) {
       }
       // the first source in plan.sources that contributes a page lends its settings and its information
       const primary = copied[0];
-      const info = resolveInfo(plan, primary);
+      const info = resolveInfo(plan, primary, copied);
       const producer = plan.producer || DEFAULT_PRODUCER;
       const settings = primary ? { ...primary.settings, uriBase: sameBase ? primary.settings.uriBase : undefined } : {};
       writeCatalogSettings(outDoc, settings, { hasOutline: outDoc.catalog.has(N("Outlines")) });

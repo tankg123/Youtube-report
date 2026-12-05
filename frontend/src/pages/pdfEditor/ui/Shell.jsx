@@ -4,7 +4,7 @@ import { FilePlus2, FolderOpen } from "lucide-react";
 import { useAuth } from "../../../context/AuthContext";
 import { useI18n } from "../../../context/I18nContext";
 import { tk } from "../../../i18n/index.js";
-import { comboFromEvent, overridesBrowser } from "../tools/keymap.js";
+import { comboFromEvent, overridesBrowser, pressedCombo } from "../tools/keymap.js";
 import { useHistoryGuard } from "../useHistoryGuard.js";
 import Announcer from "./Announcer.jsx";
 import AppBar from "./AppBar.jsx";
@@ -12,7 +12,7 @@ import { SlotBoundary } from "./controls.jsx";
 import DialogHost from "./DialogHost.jsx";
 import { useDocument, useEditor, useHistoryState, useUi } from "./editorHooks.js";
 import JobCard from "./JobCard.jsx";
-import { keyContext, resolveKey, runCommand } from "./keyCommands.js";
+import { blockedByGesture, keyContext, resolveKey, runCommand } from "./keyCommands.js";
 import LeftRail from "./LeftRail.jsx";
 import Notices from "./Notices.jsx";
 import PageArea from "./PageArea.jsx";
@@ -31,12 +31,16 @@ import "../styles/shell.css";
 //   * the ONE keyboard dispatcher (UX 12; the routing rules are in ui/keyCommands.js)
 //   * the layout ("wide" / "medium" / "narrow" from the width of the window: CSS follows data-layout)
 //   * dropping files on the window, and the two hidden file inputs behind Open and Add files
-//   * the guards for work that was not downloaded: beforeunload, the back link, the browser's Back button
+//   * the guards for work that was not downloaded: beforeunload, the back link, the browser's Back button.
+//     Unsaved work is what the store calls dirty AND input a feature still holds (text that is being typed in a
+//     text box: ui.pendingInput). beforeunload and the history guard cannot wait for a commit, so they go by
+//     that flag; the questions of the editor itself settle the input first (actions.settleInput).
 //   * the notices about the session and about a page that is not served over https
 //
 // Root element: div.pdfx-root[data-testid="pdfx-root"] with data-readonly-allow="true" (the application's
 // read-only runtime leaves the editor alone), lang, and for tests data-busy (a job runs), data-layout,
-// data-tool, data-tool-locked, data-has-document, data-editable, data-dirty, data-view, data-dragging.
+// data-tool, data-tool-locked, data-has-document, data-editable, data-dirty, data-pending-input, data-view,
+// data-dragging.
 // While a job runs everything except the job card, the dialogs and the toasts is inert.
 
 const SESSION_NOTICE = "session-ended";
@@ -95,6 +99,8 @@ export default function Shell() {
   const { actions, features, reportSlotError, ui } = editor;
   const hasDocument = useDocument((state) => state.pages.length > 0);
   const { dirty } = useHistoryState();
+  const pendingInput = useUi((state) => state.pendingInput.length > 0);
+  const unsaved = dirty || pendingInput;
   const busy = useUi((state) => state.job !== null);
   const layout = useUi((state) => state.layout);
   const tool = useUi((state) => state.interaction.tool);
@@ -138,7 +144,10 @@ export default function Shell() {
       if (element && !inside && element !== document.body && element !== document.documentElement) return;
       const state = ui.getState();
       const combo = comboFromEvent(event, { mac });
-      const takenFromBrowser = Boolean(combo) && overridesBrowser(combo) && (event.ctrlKey || event.metaKey);
+      // (asked of what was PRESSED: while an input method composes only Ctrl+S / P / O run as commands, and the
+      // other keys the editor took over still must not open the browser's find bar or zoom its page)
+      const pressed = pressedCombo(event, { mac });
+      const takenFromBrowser = Boolean(pressed) && overridesBrowser(pressed) && (event.ctrlKey || event.metaKey);
       if (state.job) {
         // a running job has the editor: Escape is its Cancel, nothing else gets through
         if (combo === "Escape" && actions.cancelJob()) event.preventDefault();
@@ -156,6 +165,12 @@ export default function Shell() {
       if (!resolved) {
         // Ctrl+S in an open dialog must still not save the HTML page
         if (takenFromBrowser) event.preventDefault();
+        return;
+      }
+      if (blockedByGesture(resolved.id, state.interaction)) {
+        // a mark or a shape is being drawn, an object is being dragged: nothing runs but the keys of that
+        // gesture, and a key the editor took over still does not reach the browser (no "save page" dialog)
+        if (resolved.preventDefault) event.preventDefault();
         return;
       }
       const handled = runCommand(editor, resolved.id, { scope: resolved.scope, keyEvent: event, phase: "down" });
@@ -176,19 +191,19 @@ export default function Shell() {
 
   // --- work that was not downloaded --------------------------------------------------------------------------
   useEffect(() => {
-    if (!dirty) return undefined;
+    if (!unsaved) return undefined;
     const warn = (event) => {
       event.preventDefault();
       event.returnValue = ""; // the browser shows its own question; the text cannot be chosen
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [unsaved]);
 
   const leave = useCallback(() => {
     actions.requestLeave(() => navigate("/home", { replace: true }));
   }, [actions, navigate]);
-  useHistoryGuard(dirty, leave);
+  useHistoryGuard(unsaved, leave);
 
   // --- notices about the page itself ---------------------------------------------------------------------------
   useEffect(() => {
@@ -243,6 +258,7 @@ export default function Shell() {
       data-has-document={hasDocument ? "true" : "false"}
       data-editable={editable}
       data-dirty={dirty ? "true" : "false"}
+      data-pending-input={pendingInput ? "true" : "false"}
       data-view={View ? view : ""}
       data-left-panel={leftPanel || ""}
       data-dragging={dropZone ? "true" : "false"}

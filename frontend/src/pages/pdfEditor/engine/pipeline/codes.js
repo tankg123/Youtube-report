@@ -39,6 +39,15 @@ export const CODES = Object.freeze({
    *           document that pdf.js cannot read); 0 = the document as a whole
    */
   PIPELINE_SELF_CHECK_FAILED: Object.freeze(["check", "page"]),
+  /**
+   * options.allowRaster was false (the caller knows that pdf.js cannot be trusted to draw every page completely:
+   * its character maps, fonts or image decoders are not reachable) and the job needs a page as a picture: the
+   * caller asked for it (redactPath "raster", rasterPages), or a mark cannot be applied precisely. Nothing is
+   * returned: a page never becomes a picture of a rendering that may lack text or pictures.
+   *   page    1-based number of the page that would have become a picture; 0 = the pages the caller named,
+   *           or the document as a whole
+   */
+  PIPELINE_RASTER_UNAVAILABLE: Object.freeze(["page"]),
 
   // ---- warnings
   /**

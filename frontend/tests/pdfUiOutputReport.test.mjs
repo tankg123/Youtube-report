@@ -131,9 +131,9 @@ test("text that becomes a picture is said with its number and the characters at 
   const base = { pageNumbers: null, redact: 0, blur: 0, marks: 0, markPages: 0, replaced: 0, signatures: 0, restricted: true, hasProperties: true, hasOutline: false, pictureText: [] };
   const one = describePlan({ ...base, pictureText: [{ id: "a", pageNumber: 1, characters: [HAN] }] }, "download");
   assert.equal(one.redaction, false);
-  assert.equal(one.title, "Text that will be exported as pictures");
+  assert.equal(one.title, "Text that will be exported as images");
   assert.equal(one.confirmLabel, "Download");
-  assert.ok(one.pictures.startsWith(`1 text box contains characters that none of the editor's fonts can write (${HAN}). It will be put into the file as a picture`));
+  assert.ok(one.pictures.startsWith(`1 text box contains characters that none of the editor's fonts can write (${HAN}). It will be put into the file as an image`));
   assert.equal(one.warning, null);
   assert.match(one.restricted, /is not protected/);
   const many = describePlan({ ...base, pictureText: [{ id: "a", pageNumber: 1, characters: ["x"] }, { id: "b", pageNumber: 2, characters: ["y"] }] }, "print");
@@ -209,11 +209,12 @@ test("findings: each kind of leftover with the remedy the editor can offer, neve
   assert.deepEqual(summary.fonts[0].convertible, [0, 1, 2, 3], "every page that shows the font can become a picture, with or without marks");
   const findings = reviewFindings(summary);
   assert.equal(findings.needed, true);
+  // (review 2, privacy#4: text repeated in form fields offers to leave the form out; it used to offer nothing)
   assert.deepEqual(findings.items.map((item) => [item.id, item.kind, item.remedy, item.count]), [
     ["covered", "covered", "removeCovered", 2],
     ["elsewhere-outline", "elsewhere", "removeBookmarks", 2],
     ["elsewhere-metadata", "elsewhere", "removeProperties", 1],
-    ["elsewhere-form", "elsewhere", null, 4],
+    ["elsewhere-form", "elsewhere", "removeForms", 4],
     ["font-ABCDEF+Times", "font", "convertPages", 4]
   ]);
   assert.deepEqual(findings.items[0].pageNumbers, [1, 3]);
@@ -221,7 +222,16 @@ test("findings: each kind of leftover with the remedy the editor can offer, neve
   assert.deepEqual(findings.items[4].convertNumbers, [1, 2, 3, 4]);
   for (const item of findings.items) assert.ok(item.remedy === null || REMEDIES.includes(item.remedy));
 
-  const second = reviewFindings(summary, { applied: { removeCovered: true, removeBookmarks: true, removeProperties: true, convertPages: [0, 1, 2, 3] } });
+  // pages cannot become pictures in this visit: the two remedies that need one are not offered, the others are
+  assert.deepEqual(reviewFindings(summary, { rasterAvailable: false }).items.map((item) => [item.id, item.remedy]), [
+    ["covered", null],
+    ["elsewhere-outline", "removeBookmarks"],
+    ["elsewhere-metadata", "removeProperties"],
+    ["elsewhere-form", "removeForms"],
+    ["font-ABCDEF+Times", null]
+  ]);
+
+  const second = reviewFindings(summary, { applied: { removeCovered: true, removeBookmarks: true, removeProperties: true, removeForms: true, convertPages: [0, 1, 2, 3] } });
   assert.equal(second.needed, true, "what is still there is still told");
   assert.deepEqual(second.items.map((item) => item.remedy), [null, null, null, null, null], "but nothing is offered a second time");
 
@@ -252,7 +262,8 @@ test("remedies become options of the next build and are remembered as applied", 
   const next = applyRemedies(["removeCovered", "removeBookmarks", "removeProperties", "convertPages", "launchRockets"], findings, current);
   assert.deepEqual(next.pipeline, { keepForms: true, rasterPages: [2, 5], eraseFallback: "redact", keepOutline: false });
   assert.deepEqual(next.info, {});
-  assert.deepEqual(next.applied, { removeCovered: true, removeBookmarks: true, removeProperties: true, convertPages: [2], removeOrphanBookmarks: false });
+  // (removeAttachments: attached files are left out unless a caller keeps them, so that remedy is in force by default)
+  assert.deepEqual(next.applied, { removeCovered: true, removeBookmarks: true, removeProperties: true, convertPages: [2], removeOrphanBookmarks: false, removeForms: false, removeAttachments: true });
   assert.deepEqual(current.pipeline, { keepForms: true, rasterPages: [5] }, "the options of the build that ran are not changed");
 
   const partial = applyRemedies(["removeBookmarks"], findings, current);
@@ -260,7 +271,8 @@ test("remedies become options of the next build and are remembered as applied", 
   // a remedy that no finding offers is ignored, also when the user interface would send it
   const none = applyRemedies(["removeCovered"], reviewFindings(summarizeReport(report(redaction()))), current);
   assert.equal(none.pipeline.eraseFallback, undefined);
-  assert.deepEqual(appliedFromOptions({ info: {}, pipeline: { eraseFallback: "redact", keepOutline: false, rasterPages: [1] } }), { removeCovered: true, removeBookmarks: true, removeProperties: true, convertPages: [1], removeOrphanBookmarks: false });
+  assert.deepEqual(appliedFromOptions({ info: {}, pipeline: { eraseFallback: "redact", keepOutline: false, rasterPages: [1] } }), { removeCovered: true, removeBookmarks: true, removeProperties: true, convertPages: [1], removeOrphanBookmarks: false, removeForms: false, removeAttachments: true });
+  assert.deepEqual([appliedFromOptions({ pipeline: { keepForms: false, keepAttachments: true } }).removeForms, appliedFromOptions({ pipeline: { keepAttachments: true } }).removeAttachments], [true, false]);
   assert.equal(appliedFromOptions({ pipeline: { dropOrphanBookmarks: true } }).removeOrphanBookmarks, true);
 });
 
@@ -310,13 +322,16 @@ test("the review question: one sentence per finding, a choice where the editor c
   );
   const texts = describeReview(reviewFindings(summary), "download", describeWarning);
   assert.equal(texts.title, "Removed content is still in the file");
-  assert.match(texts.lead, /has not been handed out yet/);
+  // language#13: "handed out" became "downloaded" (plain English)
+  assert.match(texts.lead, /has not been downloaded yet/);
   assert.match(texts.items[0].text, /^1 text line you replaced could only be covered \(page 1\).*still in the file/);
   assert.match(texts.items[0].choice, /Remove the old text for real/);
   assert.match(texts.items[1].text, /bookmarks of the document \(places: 2\)/);
   assert.equal(texts.items[1].choice, "Leave the bookmarks out of the file");
   assert.match(texts.items[2].text, /document properties.*\(places: 1\)/);
-  assert.deepEqual([texts.items[3].text, texts.items[3].choice, texts.items[3].remedy], ["<REDACT_TEXT_ELSEWHERE:annotation>", null, null]);
+  // (review 2, privacy#4: comments without known pages cannot be removed here, and the sentence says so instead
+  // of the advice "Remove or change it there" that could not be followed in this editor)
+  assert.deepEqual([texts.items[3].text, texts.items[3].choice, texts.items[3].remedy], ["Text you redacted also appears in comments or notes of the document (places: 3). The editor cannot remove it there. Remove it with another PDF program before you share the file.", null, null]);
   assert.deepEqual([texts.items[4].text, texts.items[4].choice], ["<REDACT_FONT_GLYPHS_REMAIN>", "Convert these pages to images: 2"]);
   assert.equal(texts.deliverLabel, "Download as it is");
   assert.match(texts.note, /The file is then created again/);
@@ -326,6 +341,65 @@ test("the review question: one sentence per finding, a choice where the editor c
   assert.equal(stuck.deliverLabel, "Print as it is");
   assert.match(stuck.note, /cannot remove this for you/);
   assert.equal(describeReview(reviewFindings(summary), "sign", describeWarning).deliverLabel, "Continue as it is");
+});
+
+test("review 2 (privacy#3, #4): every place of a copy has advice the editor can follow, and the review shows what was found there", () => {
+  // the pipeline's rows, with the pages of the annotations and the non-enumerable samples of the engine
+  const row = (where, count, pageIndexes, samples) => Object.defineProperty({ where, count, ...(pageIndexes ? { pageIndexes } : {}) }, "samples", { value: samples, enumerable: false });
+  const elsewhere = [
+    row("annotation", 1, [0], ["ZEBRA-7731-QUOKKA"]),
+    row("link", 2, [1, 3], ["ZEBRA-7731-QUOKKA", "a piece of forty characters and more, to be clipped"]),
+    row("form", 1, null, ["ZEBRA-7731-QUOKKA"]),
+    row("attachment", 1, null, []),
+    row("other", 1, null, ["ZEBRA-7731-QUOKKA"])
+  ];
+  const built = report(redaction({ pages: [page(1, "raster", { areas: 1 })], targets: [target(0, 1, "redact", "raster")], elsewhere }));
+  const summary = summarizeReport(built);
+  assert.deepEqual(summary.elsewhere.map((entry) => [entry.where, entry.pageIndexes, entry.convertible]), [["annotation", [0], [0]], ["link", [1, 3], [3]], ["form", undefined, undefined], ["attachment", undefined, undefined], ["other", undefined, undefined]], "a page that is a picture already is not offered");
+  assert.equal(JSON.stringify(summary).includes("ZEBRA"), false, "the samples are in no enumerable property of the summary");
+  const findings = reviewFindings(summary, { applied: appliedFromOptions({}) });
+  assert.deepEqual(findings.items.map((item) => [item.id, item.remedy, item.pageIndexes, item.convertNumbers]), [
+    ["elsewhere-annotation", "convertAnnotationPages", [0], [1]],
+    ["elsewhere-link", "convertLinkPages", [3], [4]],
+    ["elsewhere-form", "removeForms", undefined, undefined],
+    // attached files are left out of every build unless a caller keeps them: nothing more to offer
+    ["elsewhere-attachment", null, undefined, undefined],
+    ["elsewhere-other", null, undefined, undefined]
+  ]);
+  for (const item of findings.items) assert.ok(item.remedy === null || REMEDIES.includes(item.remedy));
+  assert.equal(JSON.stringify(findings).includes("ZEBRA"), false);
+  assert.equal(reviewFindings(summary, { applied: appliedFromOptions({ pipeline: { keepAttachments: true } }) }).items[3].remedy, "removeAttachments");
+
+  const texts = describeReview(findings, "download", describeWarning);
+  assert.deepEqual(texts.items.map((item) => item.choice), [
+    "Convert these pages to images: 1",
+    "Convert these pages to images: 4",
+    "Leave the form fields out of the file (the fields and what is filled in them disappear from the pages)",
+    null,
+    null
+  ]);
+  assert.match(texts.items[1].text, /^Text you redacted also appears in the addresses of links \(places: 2\)\.$/);
+  for (const index of [3, 4]) assert.match(texts.items[index].text, /The editor cannot remove it there\. Remove it with another PDF program/);
+  // what was found there, for the user to judge: the document's own words, at most 40 characters each
+  const OPEN = String.fromCharCode(0x201c);
+  const CLOSE = String.fromCharCode(0x201d);
+  assert.equal(texts.items[0].found, `Found there: ${OPEN}ZEBRA-7731-QUOKKA${CLOSE}`);
+  assert.equal(texts.items[1].found, `Found there: ${OPEN}ZEBRA-7731-QUOKKA${CLOSE}, ${OPEN}a piece of forty characters and more, t${String.fromCharCode(0x2026)}${CLOSE}`);
+  assert.equal(texts.items[3].found, null);
+
+  // pages cannot become pictures in this visit: comments and links are not offered, and the sentence says why
+  const stuck = describeReview(reviewFindings(summary, { rasterAvailable: false }), "download", describeWarning);
+  assert.deepEqual(stuck.items.slice(0, 2).map((item) => [item.remedy, item.choice]), [[null, null], [null, null]]);
+  assert.match(stuck.items[0].text, /cannot remove it there/);
+
+  // the remedies as options of the next build: the pages of both remedies, the form left out
+  const next = applyRemedies(["convertAnnotationPages", "convertLinkPages", "removeForms"], findings, { info: undefined, pipeline: { rasterPages: [2] }, applied: appliedFromOptions({}) });
+  assert.deepEqual(next.pipeline, { rasterPages: [0, 2, 3], keepForms: false });
+  assert.deepEqual([next.applied.convertPages, next.applied.removeForms], [[0, 3], true]);
+  const after = reviewFindings(summary, { applied: next.applied });
+  assert.deepEqual(after.items.map((item) => item.remedy), [null, null, null, null, null], "nothing is offered a second time");
+  // one remedy alone takes only its own pages
+  assert.deepEqual(applyRemedies(["convertLinkPages"], findings, { pipeline: {}, applied: {} }).pipeline, { rasterPages: [3] });
 });
 
 // --- after delivery ------------------------------------------------------------------------------------------------
@@ -368,7 +442,7 @@ test("the result report: per page what happened and what a converted page lost; 
   assert.deepEqual(texts.rows[3].details, ["1 replaced text line was only covered: its old text is still in the file."]);
   assert.equal(texts.rows[4].outcome, "The lines you replaced were covered.");
   assert.deepEqual(texts.notes.map((note) => note.code), ["EXPORT_SOURCE_SIGNED", "PIPELINE_ERASE_COVERED", "REDACT_TEXT_ELSEWHERE", "TEXT_RASTERIZED"], "the two warnings the rows tell are not repeated");
-  assert.match(texts.notes.at(-1).text, /^1 text box was put into the file as a picture/);
+  assert.match(texts.notes.at(-1).text, /^1 text box was put into the file as an image/);
   assert.equal(texts.review, "Check the result before you share the file.");
   assert.equal(reportIsWorthShowing(summary), true);
 });
@@ -401,6 +475,14 @@ test("a failed build says that nothing was handed out; a failed verification say
   assert.equal(failed.canConvert, true);
   assert.equal(describeFailure("REDACT_VERIFICATION_FAILED", { hadMarks: true, redactPath: "raster" }).canConvert, false, "not offered twice");
   assert.equal(describeFailure("PIPELINE_SELF_CHECK_FAILED", { hadMarks: false }).canConvert, false);
+  // pages cannot become pictures in this visit (the pdf.js runtime folder is not reachable): not offered
+  assert.equal(describeFailure("PIPELINE_SELF_CHECK_FAILED", { hadMarks: true, rasterAvailable: false }).canConvert, false);
+  const refusedPicture = describeFailure("PIPELINE_RASTER_UNAVAILABLE", { purpose: "download", hadMarks: true });
+  assert.deepEqual([refusedPicture.verification, refusedPicture.canConvert, refusedPicture.nothing], [false, false, "No file was created: nothing was downloaded."]);
+  // (regression pass) the same build would be refused again in this visit: "Try again" is not offered
+  assert.equal(refusedPicture.canRetry, false);
+  assert.equal(failed.canRetry, true);
+  assert.equal(describeFailure("EXPORT_FONT_UNAVAILABLE", { hadMarks: false }).canRetry, true);
   assert.deepEqual([describeFailure("EXPORT_AUDIT_FAILED", { hadMarks: true }).verification, describeFailure("EXPORT_AUDIT_FAILED", { hadMarks: true }).canConvert], [true, false]);
   const other = describeFailure("EXPORT_FONT_UNAVAILABLE", { purpose: "print", hadMarks: true });
   assert.deepEqual([other.verification, other.explanation, other.canConvert, other.nothing], [false, null, false, "No file was created: nothing was printed."]);

@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PdfEditorError } from "../src/pages/pdfEditor/engine/errors.js";
+import { clipboard } from "../src/pages/pdfEditor/model/clipboard.js";
 import { AUTO_ZOOM_MAX, LARGE_FILE_PAGES, VIEW_ONLY_NOTICE, ZOOM_LIMITS } from "../src/pages/pdfEditor/ui/actions.js";
 import { bytesOf, sample } from "./helpers/pdfModelKit.mjs";
 import { fileItem, flush, makeKernel } from "./helpers/pdfUiKit.mjs";
@@ -93,6 +94,19 @@ test("a file that is no PDF is shown as a card in the empty editor; with a docum
   assert.equal(await kernel.actions.openFiles([fileItem("broken.pdf", 1)]), null);
   assert.equal(pagesOf(kernel).length, 1, "the open document stays");
   assert.deepEqual(messagesOf(kernel), [["error", "broken.pdf: <VIEW_INVALID_PDF>"]]);
+});
+
+test("a PDF without pages gets the open-error card with its own code, not the sentence for a programming error", async () => {
+  const kernel = makeKernel({ files: { [first(1)]: { fail: "VIEW_NO_PAGES" }, [first(2)]: {} } });
+  assert.equal(await kernel.actions.openFiles([fileItem("empty-tree.pdf", 1)]), null);
+  assert.deepEqual(kernel.ui.getState().openError, { fileName: "empty-tree.pdf", code: "VIEW_NO_PAGES", params: {} });
+  assert.deepEqual(messagesOf(kernel), [], "the card says it: no toast");
+  assert.equal(kernel.viewer.open.size, 0);
+  // with a document open it is a toast that names the file, and the document stays
+  await kernel.actions.openFiles([fileItem("good.pdf", 2)]);
+  assert.equal(await kernel.actions.addFiles([fileItem("empty-tree.pdf", 1)]), null);
+  assert.deepEqual(messagesOf(kernel), [["error", "empty-tree.pdf: <VIEW_NO_PAGES>"]]);
+  assert.equal(pagesOf(kernel).length, 1);
 });
 
 test("a very large file asks before it is opened", async () => {
@@ -217,6 +231,59 @@ test("feature hooks hear about opened and closed documents", async () => {
   await kernel.actions.closeDocument();
   assert.deepEqual(heard, [["opened", "hop-dong.pdf", 2, true], ["closed"], ["opened", "next.pdf", 1, true], ["closed"]]);
   assert.equal(pagesOf(kernel).length, 0);
+});
+
+// code#7 / NOTES M9: leaving the editor (the unmount of the page) frees what the features hold. Before the fix
+// nothing was called at all: pictures kept their Blob URLs and the object clipboard its copies for the tab.
+test("leaving the editor: the hooks of the open document, then onEditorClosed, then the object clipboard is emptied", async () => {
+  const heard = [];
+  const probe = (id) => ({
+    id,
+    onDocumentClosed: (editor) => heard.push([id, "document", editor.store.getState().pages.length, clipboard.isEmpty()]),
+    onEditorClosed: (editor) => heard.push([id, "editor", Boolean(editor.actions), clipboard.isEmpty()])
+  });
+  const { kernel } = await opened({ files: { [first(1)]: { pages: [{}, {}] } }, manifests: [probe("one"), probe("two")] });
+  const [id] = kernel.store.addObjects([sample.rect(pagesOf(kernel)[0].id)]);
+  assert.deepEqual(clipboard.copy(kernel.store, [id]), [id]);
+  assert.equal(clipboard.isEmpty(), false);
+
+  kernel.actions.releaseEditor();
+  assert.deepEqual(heard, [
+    ["one", "document", 2, false],
+    ["two", "document", 2, false],
+    ["one", "editor", true, false],
+    ["two", "editor", true, false]
+  ]);
+  assert.equal(clipboard.isEmpty(), true, "what was copied does not wait for the next visit (or the next person)");
+
+  // React.StrictMode mounts, unmounts and mounts again: twice, and with nothing open, is fine
+  heard.length = 0;
+  kernel.answer({ confirm: true });
+  await kernel.actions.closeDocument();
+  heard.length = 0;
+  kernel.actions.releaseEditor();
+  kernel.actions.releaseEditor();
+  assert.deepEqual(heard.map(([name, what]) => `${name}:${what}`), ["one:editor", "two:editor", "one:editor", "two:editor"], "no document: only the hooks of the editor");
+
+  // a hook that throws does not keep the others, nor the clipboard, from being cleared
+  const broken = await opened({
+    files: { [first(1)]: {} },
+    manifests: [
+      {
+        id: "broken",
+        onEditorClosed: () => {
+          throw new PdfEditorError("MODEL_LAST_PAGE");
+        }
+      },
+      probe("after")
+    ]
+  });
+  heard.length = 0;
+  const [other] = broken.kernel.store.addObjects([sample.rect(pagesOf(broken.kernel)[0].id)]);
+  clipboard.copy(broken.kernel.store, [other]);
+  broken.kernel.actions.releaseEditor();
+  assert.deepEqual(heard.map(([name, what]) => `${name}:${what}`), ["after:document", "after:editor"]);
+  assert.equal(clipboard.isEmpty(), true);
 });
 
 // --- output ----------------------------------------------------------------------------------------------------
@@ -353,8 +420,9 @@ test("printing a protected, unchanged file builds a copy: the print frame cannot
 
 test("Download saves under the right name, releases the unsaved-changes guard and says so", async () => {
   const { kernel } = await opened({ files: { [first(1)]: { pages: [{}, {}] } } });
-  const unchanged = await kernel.actions.download();
+  const { reportClosed, ...unchanged } = await kernel.actions.download();
   assert.deepEqual(unchanged, { fileName: "hop-dong.pdf", original: true, report: null });
+  assert.equal(await reportClosed, undefined, "nothing was reported: there is nothing to wait for");
   kernel.store.rotatePages([pagesOf(kernel)[0].id], 90);
   kernel.store.setFileName("Hợp đồng 2026");
   assert.equal(kernel.store.isDirty(), true);
@@ -458,8 +526,18 @@ test("editing a signed document asks once per document", async () => {
   kernel.answer({ confirm: false });
   assert.equal(await kernel.actions.setTool("text"), false);
   assert.equal(kernel.ui.getState().interaction.tool, "select");
-  assert.match(kernel.asked.at(-1).props.message, /invalidate 2 existing signatures/);
+  // the question says what happens: the downloaded copy carries neither the signatures nor their boxes
+  assert.equal(kernel.asked.at(-1).props.message, "The copy you download will no longer carry the 2 signatures or their visible boxes. The signed original file is not changed.");
+  assert.doesNotMatch(kernel.asked.at(-1).props.message, /invalidate/);
   assert.equal(await kernel.actions.setTool("hand"), true, "tools that change nothing never ask");
+
+  // "Edit anyway" carries out what raised the question: the tool that was clicked is the active one
+  const once = await opened({ files: { [first(1)]: { facts: { signatureCount: 1 } } } });
+  once.kernel.answer({ confirm: true });
+  assert.equal(await once.kernel.actions.setTool("text", { lock: true }), true);
+  assert.deepEqual([once.kernel.ui.getState().interaction.tool, once.kernel.ui.getState().interaction.toolLocked], ["text", true]);
+  assert.equal(once.kernel.asked.at(-1).props.message, "The copy you download will no longer carry the signature or its visible box. The signed original file is not changed.");
+  assert.equal(once.kernel.asked.at(-1).props.confirmLabel, "Edit anyway");
 
   kernel.answer({ confirm: true });
   assert.equal(await kernel.actions.beforeEdit(), true);
@@ -479,6 +557,69 @@ test("editing a signed document asks once per document", async () => {
   await kernel.actions.openFiles([fileItem("plain.pdf", 2)]);
   assert.equal(kernel.ui.getState().flags.signedEditConfirmed, false);
   assert.equal(await kernel.actions.confirmEditingSigned(), true);
+});
+
+// open#2: the question "This document is signed" is asked when an editing tool is CHOSEN. A tool that was active
+// already when the pages of a signed file came in edited with the next click, unasked: whether the question
+// appeared depended on the tool that happened to be active.
+test("pages of a signed file added while an editing tool is active: the question comes before the next edit, as with any other tool", async () => {
+  const files = { [first(1)]: { pages: [{}] }, [first(2)]: { facts: { signatureCount: 1 } }, [first(3)]: { permissions: { modify: false, annotate: false, assemble: false, fillForms: true, print: true, copy: true }, facts: { encrypted: true } } };
+  const withTool = async (tool) => {
+    const { kernel } = await opened({ files });
+    assert.equal(await kernel.actions.setTool(tool, { lock: true }), true, "an unsigned document: nothing to ask");
+    assert.equal(kernel.asked.length, 0);
+    return kernel;
+  };
+  const question = (kernel) => kernel.asked.filter((entry) => entry.props.title === "This document is signed").length;
+
+  for (const tool of ["rect", "text", "redact", "select"]) {
+    const kernel = await withTool(tool);
+    await kernel.actions.addFiles([fileItem("da-ky.pdf", 2)]);
+    assert.equal(pagesOf(kernel).length, 2, "the pages are added without a question: nothing was edited yet");
+    assert.equal(kernel.ui.getState().interaction.tool, "select", `${tool}: no editing tool stays armed over a document whose question is still open`);
+    assert.equal(kernel.ui.getState().flags.signedEditConfirmed, false);
+    // the next tool choice asks, whatever tool was active when the pages came
+    kernel.answer({ confirm: false });
+    assert.equal(await kernel.actions.setTool("rect"), false, tool);
+    assert.equal(question(kernel), 1, tool);
+    kernel.answer({ confirm: true });
+    assert.equal(await kernel.actions.setTool("rect", { lock: true }), true);
+    assert.equal(kernel.ui.getState().interaction.tool, "rect");
+    // answered: more pages of signed files do not take the tool away again
+    await kernel.actions.addFiles([fileItem("da-ky-2.pdf", 2)]);
+    assert.equal(kernel.ui.getState().interaction.tool, "rect");
+    assert.equal(question(kernel), 2);
+  }
+
+  // every way pages come in: "Pages from PDF" of the pages feature registers a source and inserts its pages itself
+  const viaPanel = await withTool("pen");
+  const loaded = await viaPanel.actions.loadSource(fileItem("da-ky.pdf", 2));
+  assert.equal(viaPanel.ui.getState().interaction.tool, "pen", "a file that is only loaded is not part of the document");
+  viaPanel.store.insertPages(viaPanel.store.pagesOfSource(loaded.sourceId), 1);
+  assert.equal(viaPanel.ui.getState().interaction.tool, "select");
+  // and undo / redo of such a step
+  viaPanel.actions.undo();
+  assert.equal(await viaPanel.actions.setTool("pen"), true, "without the signed pages there is nothing to ask");
+  viaPanel.actions.redo();
+  assert.equal(viaPanel.ui.getState().interaction.tool, "select");
+
+  // the same for a file whose author restricted changes (its question is asked at the tool choice too)
+  const restricted = await withTool("highlighter");
+  await restricted.actions.addFiles([fileItem("han-che.pdf", 3)]);
+  assert.equal(restricted.ui.getState().flags.restricted, true);
+  assert.equal(restricted.ui.getState().interaction.tool, "select");
+  restricted.answer({ confirm: false });
+  assert.equal(await restricted.actions.setTool("highlighter"), false);
+  assert.equal(restricted.asked.at(-1).props.title, "The author restricted changes to this file");
+
+  // tools that change nothing stay, and the signing flow keeps the tool it switched to itself
+  const reading = await withTool("hand");
+  await reading.actions.addFiles([fileItem("da-ky.pdf", 2)]);
+  assert.equal(reading.ui.getState().interaction.tool, "hand");
+  const flow = await withTool("hand");
+  flow.ui.runInteraction({ type: "tool", tool: "certSign" });
+  await flow.actions.addFiles([fileItem("da-ky.pdf", 2)]);
+  assert.equal(flow.ui.getState().interaction.tool, "certSign");
 });
 
 test("setTool: editing tools need a document; shapes are remembered; activators of the features run; certSign is a flow", async () => {
@@ -662,6 +803,59 @@ test("leaving: at once without changes; with changes Stay, Leave, or Download an
   assert.equal(await kernel.actions.requestLeave(go), true);
   assert.equal(left, 3);
   assert.equal(kernel.saved.length, 1, "nothing more was downloaded");
+});
+
+// code#5: "Download and leave" left the moment the file was handed out; the result report of that download
+// (a page that became a picture and lost its links, warnings of the build) was thrown away with the page.
+test("Download and leave shows the report of that download and leaves when it was closed", async () => {
+  const warning = { code: "EXPORT_FORM_DROPPED", params: {} };
+  const { kernel } = await opened({ files: { [first(1)]: { pages: [{}, {}] } }, plan: { warnings: [warning] } });
+  let left = 0;
+  kernel.store.rotatePages([pagesOf(kernel)[0].id], 90);
+  kernel.answer({ leave: "download" });
+  let settled = null;
+  const leaving = kernel.actions.requestLeave(() => (left += 1)).then((value) => (settled = value));
+  await flush();
+  assert.equal(kernel.saved.length, 1, "the file was handed out");
+  const report = kernel.ui.getState().dialogs.find((dialog) => dialog.id === "report");
+  assert.ok(report, "and its report is on the screen");
+  assert.deepEqual(report.props.warnings, [warning]);
+  assert.equal(report.props.fileName, "hop-dong-edited.pdf");
+  assert.deepEqual([left, settled], [0, null], "the editor is still there: what the build has to say can be read");
+  // a second press of Back meanwhile joins the same question: no second dialog, no second download
+  const again = kernel.actions.requestLeave(() => (left += 1));
+  await flush();
+  assert.equal(kernel.asked.filter((entry) => entry.id === "leave").length, 1);
+  assert.equal(kernel.saved.length, 1);
+
+  kernel.ui.closeDialog(report.key);
+  assert.equal(await leaving, true);
+  assert.equal(await again, true);
+  assert.equal(left, 1, "closed: now the editor is left, once");
+
+  // a download with nothing to report leaves at once, as before; one that was cancelled stays
+  const plain = await opened({ files: { [first(1)]: { pages: [{}, {}] } } });
+  plain.kernel.store.rotatePages([pagesOf(plain.kernel)[0].id], 90);
+  plain.kernel.answer({ leave: "download" });
+  assert.equal(await plain.kernel.actions.requestLeave(() => (left += 1)), true);
+  assert.equal(left, 2);
+  const cancelled = await opened({ files: { [first(1)]: { pages: [{}, {}] } } });
+  cancelled.kernel.store.addObjects([sample.redact(pagesOf(cancelled.kernel)[0].id)]);
+  cancelled.kernel.answer({ leave: "download", export: null });
+  assert.equal(await cancelled.kernel.actions.requestLeave(() => (left += 1)), false);
+  assert.equal(left, 2);
+
+  // download() tells its callers when the report was closed; the plain actions do not wait for it
+  const direct = await opened({ files: { [first(1)]: { pages: [{}, {}] } }, plan: { warnings: [warning] } });
+  direct.kernel.store.rotatePages([pagesOf(direct.kernel)[0].id], 90);
+  const result = await direct.kernel.actions.download();
+  let closed = false;
+  result.reportClosed.then(() => (closed = true));
+  await flush();
+  assert.equal(closed, false);
+  direct.kernel.ui.closeDialog("report");
+  await flush();
+  assert.equal(closed, true);
 });
 
 test("the store, the selection and the viewer stay in step through undo", async () => {

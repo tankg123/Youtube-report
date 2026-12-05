@@ -65,7 +65,7 @@ export default {
   "Before or after": "Trước hay sau",
   "Before page": "Trước trang",
   "After page": "Sau trang",
-  "of {count}": "trên {count}",
+  "of {count}": "/ {count}",
   "Type a page number between 1 and {count}.": "Nhập số trang từ 1 đến {count}.",
   "Type a number between 1 and {max}.": "Nhập một số từ 1 đến {max}.",
 

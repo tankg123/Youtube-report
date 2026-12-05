@@ -10,7 +10,9 @@ import {
   HANDLE_SIZE,
   HIT_TOLERANCE_PX,
   ROTATE_OFFSET,
+  COVER_REACH,
   boxOfPolygons,
+  coverPixelBox,
   hitTolerance,
   lineCssMatrix,
   lineEndFor,
@@ -72,6 +74,38 @@ test("a user-space rectangle becomes its box on screen: left < right and top < b
     // and it is what the model calls the screen box of a mark, times the zoom
     closeAll(objectPixelBox({ type: "redact", rect }, page, 2), objectScreenBox({ type: "redact", rect }, page).map((value) => value * 2), 1e-7, label);
   }
+});
+
+// fidelity#1: the cover of a replaced line was drawn exactly over the line's box (ascent to descent), so the
+// overshoot of round capitals and the anti-aliased edge of the canvas showed a 1-pixel row of the old glyphs
+test("the screen cover of a replaced line reaches past the line's box on every side, by its height and a device pixel", () => {
+  for (const { label, page } of everyPage()) {
+    const [x0, y0] = page.view;
+    // a 14 pt line: ascent 0.718 em, descent 0.207 em (Helvetica) -> a box 12.95 pt high
+    const line = [x0 + 30, y0 + 100, x0 + 230, y0 + 112.95];
+    for (const [scale, devicePixel] of [[1, 1], [2, 0.5], [3, 1], [1.25, 0.8]]) {
+      const box = userRectToPixels(page, line, scale);
+      const cover = coverPixelBox(page, line, scale, devicePixel);
+      const height = Math.min(box[2] - box[0], box[3] - box[1]);
+      const reach = COVER_REACH * height + devicePixel;
+      closeAll([box[0] - cover[0], box[1] - cover[1], cover[2] - box[2], cover[3] - box[3]], [reach, reach, reach, reach], 1e-7, `${label} @${scale}`);
+      // round capitals overshoot the ascent by about 1.5 % of the size; the canvas paints one more pixel
+      assert.ok(reach >= 0.015 * 14 * page.userUnit * scale + devicePixel, `${label} @${scale} overshoot`);
+    }
+  }
+  // it stays clear of the next line (1.2 em apart): the export never paints this box, the screen must not hide
+  // a neighbour that the file keeps
+  const page = makePage(PAGE_VARIANTS[0], 0);
+  const [x0, y0] = page.view;
+  const above = [x0 + 30, y0 + 116.8, x0 + 230, y0 + 129.75];
+  const below = [x0 + 30, y0 + 83.2, x0 + 230, y0 + 96.15];
+  for (const scale of [1, 2, 4]) {
+    const cover = coverPixelBox(page, [x0 + 30, y0 + 100, x0 + 230, y0 + 112.95], scale, 1);
+    assert.ok(cover[1] > userRectToPixels(page, above, scale)[3], `@${scale}: the line above is not covered`);
+    assert.ok(cover[3] < userRectToPixels(page, below, scale)[1], `@${scale}: the line below is not covered`);
+  }
+  // an unsorted rectangle gives the same box
+  closeAll(coverPixelBox(page, [x0 + 230, y0 + 112.95, x0 + 30, y0 + 100], 2, 1), coverPixelBox(page, [x0 + 30, y0 + 100, x0 + 230, y0 + 112.95], 2, 1), 1e-9);
 });
 
 test("hit tolerance is a fixed number of pixels at every zoom", () => {

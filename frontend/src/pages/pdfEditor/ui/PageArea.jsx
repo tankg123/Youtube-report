@@ -5,6 +5,7 @@ import ViewerPages from "../viewer/ViewerPages.jsx";
 import { WHEEL_ZOOM_STEP } from "./actions.js";
 import { SlotBoundary } from "./controls.jsx";
 import { useDocument, useEditor, useUi } from "./editorHooks.js";
+import { focusIsLost } from "./focusMemory.js";
 
 // The page area (UX specification 3.1 E, 7.2 and 10): the continuous scroll of pages of viewer/ViewerPages.jsx
 // with, inside every page, the overlays of the features and the "could not be displayed" notice; around the
@@ -106,6 +107,8 @@ export default function PageArea({ hidden = false }) {
   const busy = useUi((state) => state.job !== null);
   const [panning, setPanning] = useState(false);
   const drag = useRef(null); // { pointerId, x, y } while the hand drags the pages
+  const hadDocument = useRef(hasDocument);
+  const focusPending = useRef(false); // a document opened and the page area still has to take the keyboard
 
   const renderOverlay = useCallback((page, view) => <PageLayer page={page} view={view} />, []);
   // every page is a group with a name a screen reader can say (UX specification 13)
@@ -145,6 +148,22 @@ export default function PageArea({ hidden = false }) {
       unregister();
     };
   }, [actions, editor, store, ui, viewer]);
+
+  // A document that opened from the empty state ("Choose files", "Blank document", a drop) takes the keyboard:
+  // the control that was used went away with the empty state, and the keyboard would fall to <body>. The page
+  // area is a labelled region, so a screen reader says where the user now is. Only once the opening job is over
+  // (the chrome is inert while it runs), after the job's own focus restore, and never when something else has
+  // the keyboard by then (a dialog, a field).
+  useEffect(() => {
+    if (hasDocument !== hadDocument.current) focusPending.current = hasDocument;
+    hadDocument.current = hasDocument;
+    if (busy || hidden || !focusPending.current) return undefined;
+    const timer = setTimeout(() => {
+      focusPending.current = false;
+      if (focusIsLost()) viewer.getContainer()?.focus({ preventScroll: true });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [busy, hasDocument, hidden, viewer]);
 
   const stopPan = (event) => {
     if (!drag.current || drag.current.pointerId !== event.pointerId) return;

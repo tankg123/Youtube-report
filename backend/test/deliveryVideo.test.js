@@ -3,6 +3,7 @@
 process.env.CONTENT_ID_RETRY_BASE_MS = "1";
 
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const test = require("node:test");
 const Module = require("node:module");
 const crypto = require("node:crypto");
@@ -77,6 +78,9 @@ async function drain(stream) {
 }
 
 const fakeAxios = {
+  async get(url) {
+    throw new Error(`Unexpected GET ${url}`);
+  },
   async request(config) {
     calls.push(config);
     const { method, url } = config;
@@ -128,7 +132,7 @@ const service = require("../src/services/assetDeliveryService");
 const USER = { id: 1, full_name: "Tester", email: "tester@example.com", roles: ["admin"] };
 
 function makeRes() {
-  const res = { statusCode: 200, body: undefined, headers: {} };
+  const res = Object.assign(new EventEmitter(), { statusCode: 200, body: undefined, headers: {} });
   res.status = (code) => {
     res.statusCode = code;
     return res;
@@ -138,6 +142,7 @@ function makeRes() {
     return res;
   };
   res.setHeader = () => res;
+  res.set = (name, value) => { res.headers[name] = value; return res; };
   return res;
 }
 
@@ -182,6 +187,55 @@ const state = {};
 
 test.after(() => {
   fs.rmSync(MEDIA_DIR, { recursive: true, force: true });
+});
+
+test("video batch claims count distinct claims and group them by video across assets", async (t) => {
+  const created = await call(controller.createProduct, { body: {
+    ...basePayload,
+    product: { ...basePayload.product, asset_type: "web" },
+    tracks: [{ title: "Claim source A" }, { title: "Claim source B" }]
+  } });
+  assert.equal(created.statusCode, 200);
+  const batch = created.body.product;
+  t.after(() => {
+    memoryDb.prepare("DELETE FROM content_id_delivery_events WHERE product_id = ?").run(batch.id);
+    memoryDb.prepare("DELETE FROM content_id_delivery_tracks WHERE product_id = ?").run(batch.id);
+    memoryDb.prepare("DELETE FROM content_id_delivery_products WHERE id = ?").run(batch.id);
+  });
+  const setAsset = memoryDb.prepare("UPDATE content_id_delivery_tracks SET asset_id = ? WHERE id = ?");
+  setAsset.run("ASSET1", batch.tracks[0].id);
+  setAsset.run("ASSET2", batch.tracks[1].id);
+
+  const first = { id: "C1", assetId: "ASSET1", videoId: "AAAAAAAAAAA", videoTitle: "Claim title", status: "active" };
+  const second = { id: "C2", assetId: "ASSET2", videoId: first.videoId, status: "inactive" };
+  const lookups = t.mock.method(service, "partnerRequest", async (_ctx, method, path, { params }) => {
+    assert.equal(method, "GET");
+    assert.equal(path, "/claimSearch");
+    assert.equal(params.includeThirdPartyClaims, false);
+    return { data: params.assetId === "ASSET1" && !params.pageToken
+      ? { items: [first], nextPageToken: "next" } : { items: params.assetId === "ASSET1" ? [first] : [second] } };
+  });
+  const previousKey = process.env.YOUTUBE_API_KEY;
+  process.env.YOUTUBE_API_KEY = "test-key";
+  t.after(() => { if (previousKey === undefined) delete process.env.YOUTUBE_API_KEY; else process.env.YOUTUBE_API_KEY = previousKey; });
+  t.mock.method(fakeAxios, "get", async (_url, { params }) => {
+    assert.equal(params.id, first.videoId);
+    return ok({ items: [{ id: first.videoId, snippet: { title: "Video title", channelId: "UC123", channelTitle: "Channel title",
+      thumbnails: { medium: { url: "https://i.ytimg.com/thumbnail.jpg" } } } }] });
+  });
+  const read = (query) => call(controller.getVideoBatchClaims, { params: { id: String(batch.id) }, query });
+  const result = await read({});
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.headers["Cache-Control"], "no-store");
+  assert.equal(result.body.claim_count, 2);
+  assert.deepEqual(result.body.assets.map((asset) => asset.claim_count), [1, 1]);
+  assert.deepEqual(result.body.videos, [{ video_id: first.videoId, title: "Video title", channel_id: "UC123",
+    channel_title: "Channel title", thumbnail: "https://i.ytimg.com/thumbnail.jpg", claims: [
+      { claim_id: "C1", asset_id: "ASSET1", status: "active" }, { claim_id: "C2", asset_id: "ASSET2", status: "inactive" }
+    ] }]);
+  assert.equal((await read({ asset_id: "ASSET2" })).body.claim_count, 1);
+  assert.equal((await read({ asset_id: "FOREIGN" })).statusCode, 400);
+  assert.equal(lookups.mock.callCount(), 4);
 });
 
 test("metadata builders follow the Content ID field rules per asset type", () => {

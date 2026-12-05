@@ -5,7 +5,7 @@ import { BarButton } from "../ui/controls.jsx";
 import { useEditor, useUi } from "../ui/editorHooks.js";
 import AppearanceStep from "./AppearanceStep.jsx";
 import CertificateStep from "./CertificateStep.jsx";
-import { STEPS, closeFlow, setStep, signNow, stampProblem } from "./certSignFlow.js";
+import { STEPS, cancelSigning, escapeFlow, noteSignPress, setStep, signNow, stampProblem } from "./certSignFlow.js";
 import { markBackupDeclined } from "./identity.js";
 import PositionStep from "./PositionStep.jsx";
 import SignStep from "./SignStep.jsx";
@@ -15,12 +15,24 @@ import "../styles/signing.css";
 // "Sign with certificate" (Ký số): the drawer that takes the place of the properties panel while a
 // certificate signature is prepared (UX specification 7.11). Four steps with an indicator: 1 Certificate,
 // 2 Appearance, 3 Position on page (skipped for an invisible signature), 4 Sign. Back and Cancel are always
-// there; Cancel leaves no trace of the flow (the certificate stays in memory until it is forgotten).
-// What the steps do is certSignFlow.js; this file is the frame, the indicator and the buttons.
+// there; Cancel leaves no trace of the flow (the certificate stays in memory until it is forgotten, the editor
+// is left or the session ends: session.js). What the steps do is certSignFlow.js; this file is the frame, the
+// indicator and the buttons.
+// Escape cancels as well, one level at a time: the key dispatcher asks certSignFlow.js escapeFlow (focus on a
+// button, the heading, the pages); in a text field of the drawer, which the dispatcher leaves alone, the first
+// Escape leaves a field that holds something (the keyboard goes to the heading, the text stays) and closes the
+// drawer from an empty one. When step 1 holds typed input (a chosen file, a password, a filled "new
+// certificate" form) escapeFlow asks first. Nothing closes while signing runs.
+// "Sign and download" notes what step 4 says when the pointer goes down on it (certSignFlow.js noteSignPress):
+// the press takes the focus, and a text box that is still being typed in commits on that blur before the click.
 //
 // Test hooks: the kernel's slot is pdfx-drawer-certSign; pdfx-sign-drawer (data-step, data-visible);
 // pdfx-sign-step-indicator with pdfx-sign-step-tab (data-step, aria-current); pdfx-sign-note (data-code);
 // pdfx-action-sign-back, pdfx-action-sign-next, pdfx-action-sign-now, pdfx-action-sign-close.
+
+/** The fields whose keys the dispatcher of the shell leaves to them (ui/Shell.jsx TEXT_FIELDS). */
+const TEXT_FIELDS = 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="file"], [type="color"]), textarea, select';
+
 export default function CertificateDrawer() {
   const { t } = useI18n();
   const editor = useEditor();
@@ -39,7 +51,17 @@ export default function CertificateDrawer() {
   }, [step]);
 
   if (!flow) return null;
-  const cancel = () => closeFlow(editor);
+  // (the keyboard goes to the tool bar, as with Escape: the pressed button goes away with the drawer)
+  const cancel = () => cancelSigning(editor);
+  // Escape in a field of the drawer (everything else reaches escapeFlow through the key dispatcher)
+  const onKeyDown = (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent?.isComposing || busy) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target?.matches(TEXT_FIELDS)) return;
+    event.preventDefault();
+    if (target.tagName === "SELECT" || target.value) headingRef.current?.focus({ preventScroll: true });
+    else escapeFlow(editor, { scope: "viewer" });
+  };
   const current = STEPS.find((entry) => entry.id === flow.step) || STEPS[0];
   const problem = identity ? stampProblem(identity, flow) : null;
 
@@ -48,7 +70,7 @@ export default function CertificateDrawer() {
     if (!identity) nextBlocked = t("Open or create a certificate first.");
     else if (identity.block) nextBlocked = t("This certificate cannot be used to sign.");
   } else if (flow.step === 2 && problem) {
-    nextBlocked = t("The stamp would show nothing: choose a picture or a detail.");
+    nextBlocked = t("The signature appearance would show nothing: choose an image or a detail.");
   } else if (flow.step === 3 && !flow.field) {
     nextBlocked = t("Draw the rectangle of the signature on a page, or choose a place.");
   } else if (flow.step === 4 && (!identity || identity.block)) {
@@ -63,7 +85,7 @@ export default function CertificateDrawer() {
       // a certificate made in this page exists nowhere else: asked once before moving on without the file
       const go = await editor.actions.confirm({
         title: t("The certificate file was not downloaded"),
-        message: t("Download the certificate file now. It is not stored and is lost when you close this page."),
+        message: t("Download the certificate file now. It is not stored and is lost when you leave the editor or your session ends."),
         details: t("Without the file you cannot sign with this certificate again later."),
         confirmLabel: t("Continue without the file"),
         cancelLabel: t("Go back"),
@@ -76,7 +98,7 @@ export default function CertificateDrawer() {
   };
 
   return (
-    <section className="pdfx-sign-drawer" aria-label={t("Sign with certificate")} data-step={flow.step} data-visible={flow.visible ? "true" : "false"} data-testid="pdfx-sign-drawer">
+    <section className="pdfx-sign-drawer" aria-label={t("Sign with certificate")} data-step={flow.step} data-visible={flow.visible ? "true" : "false"} data-testid="pdfx-sign-drawer" onKeyDown={onKeyDown}>
       <header className="pdfx-panel-head">
         <FileBadge size={16} strokeWidth={1.75} aria-hidden="true" />
         <h2>{t("Sign with certificate")}</h2>
@@ -103,7 +125,7 @@ export default function CertificateDrawer() {
         {flow.step === 1 && flow.rebuildReason ? (
           <p className="pdfx-sign-note" data-code={flow.rebuildReason.code} data-testid="pdfx-sign-note">
             <Info size={14} strokeWidth={2} aria-hidden="true" />
-            <span>{t("A rewritten copy of this file will be signed. Existing signatures and the password protection are not kept in that copy.")}</span>
+            <span>{t("A new copy of this file will be signed. Existing signatures and the password protection are not kept in that copy.")}</span>
           </p>
         ) : null}
         {flow.step === 1
@@ -139,7 +161,15 @@ export default function CertificateDrawer() {
               <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
             </button>
           ) : (
-            <button type="button" className="pdfx-btn pdfx-btn-text pdfx-btn-primary" aria-disabled={nextBlocked ? "true" : undefined} disabled={busy} data-testid="pdfx-action-sign-now" onClick={() => (nextBlocked ? undefined : signNow(editor))}>
+            <button
+              type="button"
+              className="pdfx-btn pdfx-btn-text pdfx-btn-primary"
+              aria-disabled={nextBlocked ? "true" : undefined}
+              disabled={busy}
+              data-testid="pdfx-action-sign-now"
+              onPointerDown={() => noteSignPress(editor)}
+              onClick={() => (nextBlocked ? undefined : signNow(editor))}
+            >
               <FileBadge size={16} strokeWidth={1.75} aria-hidden="true" />
               <span className="pdfx-btn-label">{t("Sign and download")}</span>
             </button>

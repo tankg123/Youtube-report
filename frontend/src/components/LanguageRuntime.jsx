@@ -5,7 +5,8 @@ import { useI18n } from "../context/I18nContext";
 // The Content ID, Analytics, Report and settings pages are translated through the i18n layer (t() keys), so
 // the DOM walker below must skip them: it would rewrite data there (e.g. "channels" / "kênh" inside titles).
 // /pdf: the PDF editor renders document text (pdf.js text layer, text boxes) that must never be rewritten.
-const WALKER_EXCLUDED_PREFIXES = ["/content-id", "/analytic", "/pdf"];
+// /verify-signature: the public check of a certificate of signing shows the server's facts (a signer's name).
+const WALKER_EXCLUDED_PREFIXES = ["/content-id", "/analytic", "/pdf", "/verify-signature"];
 const WALKER_EXCLUDED_PATHS = new Set([
   "/report-dashboard",
   "/partner-dashboard",

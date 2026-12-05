@@ -13,9 +13,11 @@ import DialogFrame, { DialogButton } from "./DialogFrame.jsx";
 //
 // Props: purpose, findings (ui/outputReport.js reviewFindings). onClose({ remedies: string[] }) = build again
 // with these remedies; onClose({ deliver: true }) = hand the file out as it is; onClose(null) = cancel.
+// A copy of redacted text elsewhere shows what was found there (up to three pieces of the document's own text,
+// pdfx-review-found): only here, never logged or stored.
 // Test hooks: pdfx-dialog-exportReview; pdfx-review-item (data-kind covered | elsewhere | font | bookmarks |
-// removedPages, data-where, data-remedy), pdfx-review-remedy-<removeCovered | removeBookmarks | removeProperties |
-// convertPages | removeOrphanBookmarks>, pdfx-action-review-cancel / -deliver / -apply.
+// removedPages, data-where, data-remedy), pdfx-review-found, pdfx-review-remedy-<one of outputReport.js REMEDIES>,
+// pdfx-action-review-cancel / -deliver / -apply.
 export default function ExportReviewDialog({ purpose = "download", findings, onClose }) {
   const { t } = useI18n();
   const { messages } = useEditor();
@@ -62,7 +64,15 @@ export default function ExportReviewDialog({ purpose = "download", findings, onC
             <li key={item.id} data-testid="pdfx-review-item" data-kind={finding.kind} data-where={finding.where || ""} data-remedy={item.remedy || ""}>
               <p className="pdfx-review-text">
                 <TriangleAlert size={16} strokeWidth={1.75} aria-hidden="true" />
-                <span>{item.text}</span>
+                <span>
+                  {item.text}
+                  {item.found ? (
+                    <>
+                      <br />
+                      <span data-testid="pdfx-review-found">{item.found}</span>
+                    </>
+                  ) : null}
+                </span>
               </p>
               {item.choice ? (
                 <label className="pdfx-check">

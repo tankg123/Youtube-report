@@ -59,6 +59,8 @@ import { loginPathFor, returnPathFromSearch } from "./utils/returnTo";
 const AnalyticsPage = lazy(() => import("./pages/analytics/AnalyticsPage"));
 // /pdf: stand-alone PDF editor (no Sidebar / Topbar, not linked from the navigation).
 const PdfEditorPage = lazy(() => import("./pages/pdfEditor/PdfEditorPage"));
+// /verify-signature/:docId?: public check of a certificate of signing (e-sign), no account needed.
+const VerifySignaturePage = lazy(() => import("./pages/VerifySignaturePage"));
 
 function LockedPage() {
   const { user, logout } = useAuth();
@@ -473,6 +475,7 @@ function AppRoutes() {
       <div className="app-routes-3d">
         <Routes>
           <Route path="/partner-request/:token" element={<PartnerRequestPage />} />
+          <Route path="/verify-signature/:docId?" element={<Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#f3f6fb]" role="status"><Loader2 className="animate-spin text-blue-600" size={42} /></div>}><VerifySignaturePage /></Suspense>} />
           <Route path="/" element={<HomeRoute />} />
           <Route path="/home" element={<HomeRoute />} />
           <Route path="/pdf/*" element={<StandaloneRoute><PdfEditorPage /></StandaloneRoute>} />

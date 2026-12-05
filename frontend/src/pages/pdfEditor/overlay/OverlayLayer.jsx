@@ -113,7 +113,8 @@ function ContextMenu({ runtime, menu }) {
         hint: t("A document needs at least one page."),
         onSelect: () =>
           pageOperation(() => {
-            if (store.deletePages([menu.pageId]).length) actions.toast(t("Page deleted"), { onUndo: () => actions.undo() });
+            // undoStep: the Undo of the toast takes back this deletion only, never a later change (code#6)
+            if (store.deletePages([menu.pageId]).length) actions.toast(t("Page deleted"), { undoStep: true });
           })
       }
     ];

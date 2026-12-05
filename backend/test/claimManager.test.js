@@ -853,6 +853,33 @@ test("third-party upload lookup reads ownership email only for uploads and enfor
   assert.equal(callsTo("GET", /\/contentOwners\//).length, 0);
 });
 
+test("inline uploads batch video reads, share asset details and check label access per video", async () => {
+  const [a, b, c] = ["AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC"];
+  const lookup = (user) => service.getThirdPartyUploadsBatch({ user, videoIds: [a, b, c, a], networkIds: [7] });
+  const upload = cms.snippets.find((item) => item.id === "C-other");
+  cms.snippets.push({ ...upload, id: "C-second-upload", videoId: a });
+  cms.snippets.push({ ...upload, id: "C-music-only", videoId: c, origin: { source: "audioMatch" } });
+  const all = await lookup(ADMIN);
+  assert.deepEqual(Object.keys(all), [a, b, c]);
+  assert.deepEqual(all[c], { claims: [], errors: [] });
+  assert.deepEqual([all[a].claims[0].claim_id, all[b].claims[0].claim_id], ["C-second-upload", "C-other"]);
+  assert.equal(all[a].claims[0].contacts[0].email, "ownership@example.com");
+  assert.equal(callsTo("GET", /\/claimSearch$/).length, 1);
+  assert.equal(callsTo("GET", /\/assets\/AS2$/).length, 1);
+  assert.equal(callsTo("GET", /\/contentOwners\//).length, 1);
+
+  // Only A has an explicitly owned claim on an allowed asset.
+  cms.snippets.find((item) => item.id === "C-ok").thirdPartyClaim = false;
+  const scoped = await lookup(LIMITED);
+  assert.deepEqual(scoped[a], all[a]);
+  assert.deepEqual(scoped[b].claims, []);
+  assert.match(scoped[b].errors[0].message, /allowed labels/);
+
+  cms.failVideoBatches.add(c);
+  const incomplete = await lookup(ADMIN);
+  assert.ok([a, b, c].every((id) => incomplete[id].errors.length && !incomplete[id].claims.length));
+});
+
 test("third-party upload keeps worldwide owners when the CMS exposes only submitted ownership", async (t) => {
   const delivery = require("../src/services/assetDeliveryService");
   const request = delivery.partnerRequest;

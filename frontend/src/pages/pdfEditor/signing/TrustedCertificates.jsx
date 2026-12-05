@@ -2,15 +2,16 @@ import { useId, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, FilePlus2, ShieldCheck, Trash2 } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { useEditor } from "../ui/editorHooks.js";
-import { useTrustedCertificates } from "./signingHooks.js";
-import { getTrustList, reinspectAll } from "./state.js";
+import { useSigningAccount, useTrustedCertificates } from "./signingHooks.js";
+import { reinspectAll, trustListOf } from "./state.js";
 import { MAX_CERTIFICATE_BYTES, certificatesOfFile, trustedEntry } from "./storage.js";
 
 // "Trusted certificates on this device": the small list that lets a signer ever read as verified.
 // The user imports the PUBLIC certificate of an authority or of a signer they trust (.cer / .crt / .pem); the
-// list is kept in localStorage of this browser and handed to the signature check, so that a signature whose
-// certificate leads to one of them is shown as "Valid". Nothing but public certificates is ever stored: a file
-// with a private key is refused, and of a text file only the blocks labelled CERTIFICATE are read.
+// list is kept in localStorage of this browser, for the signed-in account only (storage.js; without a signed-in
+// user it lasts for the page), and handed to the signature check, so that a signature whose certificate leads
+// to one of them is shown as "Valid". Nothing but public certificates is ever stored: a file with a private
+// key is refused, and of a text file only the blocks labelled CERTIFICATE are read.
 //
 // Test hooks: pdfx-trust (data-count, data-open), pdfx-action-trust-toggle, pdfx-trust-input,
 // pdfx-action-trust-import, pdfx-trust-item (data-id), pdfx-action-trust-remove, pdfx-trust-message (data-tone).
@@ -20,6 +21,7 @@ const CERTIFICATE_TYPES = ".cer,.crt,.pem,.der,application/x-x509-ca-cert,applic
 export default function TrustedCertificates() {
   const { t, formatDate } = useI18n();
   const editor = useEditor();
+  const account = useSigningAccount();
   const trusted = useTrustedCertificates();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState(null); // { tone: "ok" | "bad", text }
@@ -50,7 +52,7 @@ export default function TrustedCertificates() {
         for (const der of found.certificates) {
           try {
             const facts = await signing.certificateFacts(der);
-            const result = getTrustList().add(trustedEntry(der, facts));
+            const result = trustListOf(account).add(trustedEntry(der, facts));
             if (!result.ok) refused = result.reason === "full" ? t("The list is full. Remove a certificate first.") : t("{name} is not a certificate file.", { name: file.name });
             else if (result.added) added += 1;
             else known += 1;
@@ -71,7 +73,7 @@ export default function TrustedCertificates() {
   };
 
   const remove = (entry) => {
-    if (!getTrustList().remove(entry.id)) return;
+    if (!trustListOf(account).remove(entry.id)) return;
     setMessage({ tone: "ok", text: t("{name} was removed. The signatures are checked again.", { name: entry.subject || t("The certificate") }) });
     reinspectAll(editor);
   };
@@ -88,6 +90,7 @@ export default function TrustedCertificates() {
           <p className="pdfx-sign-hint">
             {t("This list is your own decision and stays in this browser on this device: a signature whose certificate leads to a certificate listed here is shown as Valid. Only public certificates are kept (.cer, .crt or .pem files).")}
           </p>
+          {account ? null : <p className="pdfx-sign-hint">{t("Your session has ended, so changes to this list are kept only until you leave the editor or sign in again.")}</p>}
           {trusted.length ? (
             <ul className="pdfx-trust-list">
               {trusted.map((entry) => (

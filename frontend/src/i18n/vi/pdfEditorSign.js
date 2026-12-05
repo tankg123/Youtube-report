@@ -17,11 +17,11 @@ export default {
   "Sign and download": "Ký và tải xuống",
   "Open or create a certificate first.": "Hãy mở hoặc tạo chứng thư số trước.",
   "This certificate cannot be used to sign.": "Không thể dùng chứng thư số này để ký.",
-  "The stamp would show nothing: choose a picture or a detail.": "Mẫu chữ ký đang trống: hãy chọn hình ảnh hoặc một thông tin.",
+  "The signature appearance would show nothing: choose an image or a detail.": "Mẫu chữ ký đang trống: hãy chọn hình ảnh hoặc một thông tin.",
   "Draw the rectangle of the signature on a page, or choose a place.": "Hãy kéo khung chữ ký trên một trang hoặc chọn một vị trí.",
   "Choose the position of the signature first.": "Hãy chọn vị trí ký trước.",
-  "A rewritten copy of this file will be signed. Existing signatures and the password protection are not kept in that copy.":
-    "Một bản sao được ghi lại của tệp này sẽ được ký. Các chữ ký hiện có và mật khẩu bảo vệ không được giữ trong bản sao đó.",
+  "A new copy of this file will be signed. Existing signatures and the password protection are not kept in that copy.":
+    "Một bản sao mới của tệp này sẽ được ký. Các chữ ký hiện có và mật khẩu bảo vệ không được giữ trong bản sao đó.",
 
   // ---- step 1: the certificate
   "Choose the certificate to sign with.": "Chọn chứng thư số (chứng chỉ số) để ký.",
@@ -36,7 +36,7 @@ export default {
   "Open certificate": "Mở chứng thư số",
   "Name": "Họ tên",
   "Organisation": "Tổ chức",
-  "Not stated": "Không ghi",
+  "Not stated": "Không có",
   "{country} ({code})": "{country} ({code})",
   "Valid for": "Thời hạn",
   "1 year": "1 năm",
@@ -58,19 +58,26 @@ export default {
   "Not yet valid": "Chưa có hiệu lực",
   "Issued to": "Cấp cho",
   "Issued by": "Cấp bởi",
-  "The holder itself (self-signed)": "Chính chủ thể (tự ký)",
+  "The holder itself (self-signed)": "Chính người được cấp (tự ký)",
   "Validity": "Thời hạn hiệu lực",
   "{from} to {to}": "{from} đến {to}",
   "Key": "Khóa",
   "This certificate expired on {date} and cannot be used to sign.": "Chứng thư số này đã hết hạn ngày {date} nên không thể dùng để ký.",
   "This certificate is not valid before {date} and cannot be used to sign yet.": "Chứng thư số này chưa có hiệu lực trước ngày {date} nên chưa thể dùng để ký.",
+  "This certificate was not issued for signing documents. Use a certificate that was issued for signing.":
+    "Chứng thư số này không được cấp để ký tài liệu. Hãy dùng chứng thư số được cấp cho việc ký.",
   "The certificate file was downloaded. Keep it and its password in a safe place: you need both to sign with this certificate again.":
     "Đã tải tệp chứng thư số. Hãy cất giữ tệp và mật khẩu ở nơi an toàn: bạn cần cả hai để ký lại bằng chứng thư số này.",
-  "Download the certificate file now. It is not stored and is lost when you close this page.": "Hãy tải tệp chứng thư số ngay. Tệp không được lưu lại và sẽ mất khi bạn đóng trang này.",
+  "Download the certificate file now. It is not stored and is lost when you leave the editor or your session ends.":
+    "Hãy tải tệp chứng thư số ngay. Tệp không được lưu lại và sẽ mất khi bạn rời khỏi trình chỉnh sửa hoặc khi phiên đăng nhập kết thúc.",
   "Download .p12": "Tải tệp .p12",
-  "This certificate stays in memory for this tab only, so that you can sign several documents in a row.":
-    "Chứng thư số này chỉ được giữ trong bộ nhớ của thẻ trình duyệt này để bạn có thể ký liên tiếp nhiều tài liệu.",
-  "Forget this certificate": "Bỏ chứng thư số này",
+  "This certificate stays open so that you can sign several documents in a row, until you forget it, leave the editor or your session ends.":
+    "Chứng thư số này được giữ mở để bạn có thể ký liên tiếp nhiều tài liệu, cho đến khi bạn chọn không dùng nữa, rời khỏi trình chỉnh sửa hoặc phiên đăng nhập kết thúc.",
+  "Your session has ended, so the certificate that was open for signing was forgotten. After you sign in again, open it again with its password.":
+    "Phiên đăng nhập đã kết thúc nên chứng thư số đang mở để ký đã được xóa khỏi trình chỉnh sửa. Sau khi đăng nhập lại, hãy mở lại chứng thư số bằng mật khẩu của nó.",
+  "Cancel signing?": "Hủy ký số?",
+  "What you typed will be discarded.": "Những gì bạn đã nhập sẽ bị bỏ đi.",
+  "Forget this certificate": "Không dùng chứng thư số này nữa",
   "The certificate file was not downloaded": "Chưa tải tệp chứng thư số",
   "Without the file you cannot sign with this certificate again later.": "Không có tệp này, sau này bạn sẽ không thể ký lại bằng chứng thư số này.",
   "Continue without the file": "Tiếp tục mà không tải tệp",
@@ -80,24 +87,24 @@ export default {
   "Visible": "Hiển thị",
   "Invisible": "Ẩn",
   "An invisible signature leaves no mark on the pages. It is listed in the Signatures panel here and in other PDF programs.":
-    "Chữ ký số ẩn không để lại dấu trên trang. Chữ ký vẫn được liệt kê trong bảng Chữ ký ở đây và trong các phần mềm PDF khác.",
+    "Chữ ký số ẩn không để lại dấu trên trang. Chữ ký vẫn được liệt kê trong bảng Chữ ký số ở đây và trong các phần mềm PDF khác.",
   "Signature appearance": "Mẫu chữ ký",
   "Image and details": "Hình ảnh và thông tin",
   "Details only": "Chỉ thông tin",
   "Image only": "Chỉ hình ảnh",
-  "The picture of the stamp": "Hình ảnh của mẫu chữ ký",
-  "No picture yet": "Chưa có hình ảnh",
+  "The image of the signature appearance": "Hình ảnh của mẫu chữ ký",
+  "No image yet": "Chưa có hình ảnh",
   "New signature": "Chữ ký mới",
-  "Upload a picture": "Tải hình ảnh lên",
-  "Remove the picture": "Xóa hình ảnh",
-  "This picture could not be read. Use a PNG or JPEG file.": "Không đọc được hình ảnh này. Hãy dùng tệp PNG hoặc JPEG.",
+  "Choose an image…": "Chọn hình ảnh…",
+  "Remove the image": "Xóa hình ảnh",
+  "This image could not be read. Use a PNG or JPEG file.": "Không đọc được hình ảnh này. Hãy dùng tệp PNG hoặc JPEG.",
   "Saved signatures": "Chữ ký đã lưu",
   "Use saved signature {number}": "Dùng chữ ký đã lưu số {number}",
-  "Details shown in the stamp": "Thông tin hiển thị trong mẫu chữ ký",
+  "Details shown in the signature appearance": "Thông tin hiển thị trong mẫu chữ ký",
   "Date and time": "Ngày giờ",
   "Location": "Địa điểm",
   "Show labels": "Hiện nhãn",
-  "Signed by:": "Ký bởi:",
+  "Signed by:": "Người ký:",
   "Date:": "Ngày ký:",
   "Reason:": "Lý do:",
   "Location:": "Địa điểm:",
@@ -109,19 +116,25 @@ export default {
   "I have reviewed this document": "Tôi đã xem xét tài liệu này",
   "Reason and location are stored in the signature itself and shown by PDF programs, also for an invisible signature.":
     "Lý do và địa điểm được ghi vào chính chữ ký số và được các phần mềm PDF hiển thị, kể cả với chữ ký số ẩn.",
-  "Preview of the stamp": "Xem trước mẫu chữ ký",
-  "Choose a picture for the stamp, or another layout.": "Hãy chọn hình ảnh cho mẫu chữ ký hoặc chọn kiểu khác.",
-  "The stamp would be empty. Tick at least one detail or choose a picture.": "Mẫu chữ ký đang trống. Hãy chọn ít nhất một thông tin hoặc một hình ảnh.",
+  "Preview of the signature appearance": "Xem trước mẫu chữ ký",
+  "Choose an image for the signature appearance, or another layout.": "Hãy chọn hình ảnh cho mẫu chữ ký hoặc chọn kiểu khác.",
+  "The signature appearance would be empty. Tick at least one detail or choose an image.": "Mẫu chữ ký đang trống. Hãy chọn ít nhất một thông tin hoặc một hình ảnh.",
   "Not every line fits into the rectangle at a readable size. Make the rectangle larger in the next step, or show fewer details.":
     "Khung không đủ chỗ cho mọi dòng ở cỡ chữ đọc được. Hãy mở rộng khung ở bước sau hoặc hiển thị ít thông tin hơn.",
+  "Strict programs may treat a new visible signature as a change the certification does not allow. To be safe, sign invisibly.":
+    "Các phần mềm kiểm tra chặt chẽ có thể coi một chữ ký hiển thị mới là thay đổi không được chứng thực cho phép. Để an toàn, hãy ký bằng chữ ký ẩn.",
+  "These details do not fit into the rectangle and are left out or cut off: {details}. Make the rectangle larger, or show fewer details.":
+    "Khung không đủ chỗ nên các thông tin sau bị bỏ bớt hoặc bị cắt: {details}. Hãy mở rộng khung hoặc hiển thị ít thông tin hơn.",
+  "At this size the text of the signature is very small ({size} pt; {readable} pt or more reads well on paper). Make the rectangle larger, or show fewer details.":
+    "Với kích thước này, chữ trong mẫu chữ ký rất nhỏ ({size} pt; từ {readable} pt trở lên mới dễ đọc trên giấy). Hãy mở rộng khung hoặc hiển thị ít thông tin hơn.",
   "The date and time are taken from the clock of this computer at the moment you sign.": "Ngày giờ được lấy từ đồng hồ của máy tính này tại thời điểm bạn ký.",
 
   // ---- step 3: the position
   "Drag a rectangle on a page where the signature should appear.": "Kéo một khung trên trang tại nơi chữ ký cần hiển thị.",
   "Drag the rectangle to move it, or drag its handles to resize it. Drag somewhere else to draw a new one.":
     "Kéo khung để di chuyển hoặc kéo các điểm trên viền để đổi kích thước. Kéo ở chỗ khác để vẽ khung mới.",
-  "With the keyboard: choose a place below. The rectangle then has the keyboard: the arrow keys move it, with Shift in larger steps.":
-    "Dùng bàn phím: chọn một vị trí bên dưới. Khi đó khung nhận bàn phím: các phím mũi tên di chuyển khung, giữ Shift để di chuyển bước lớn hơn.",
+  "With the keyboard: choose a place below. The rectangle is then selected: the arrow keys move it, with Shift in larger steps.":
+    "Dùng bàn phím: chọn một vị trí bên dưới. Sau đó khung chữ ký được chọn: dùng phím mũi tên để di chuyển, giữ Shift để di chuyển nhanh hơn.",
   "Place it without dragging": "Đặt vị trí không cần kéo",
   "Page {number}": "Trang {number}",
   "Bottom right": "Dưới cùng bên phải",
@@ -139,11 +152,13 @@ export default {
 
   // ---- step 4: sign
   "Before signing": "Trước khi ký",
-  "The file is signed as it is: your signature is added to it and the existing signatures stay valid.":
-    "Tệp được ký nguyên trạng: chữ ký số của bạn được thêm vào và các chữ ký hiện có vẫn hợp lệ.",
+  "The file is signed as it is: your signature is added to it and the existing signatures are not changed.":
+    "Tệp được ký nguyên trạng: chữ ký số của bạn được thêm vào và các chữ ký hiện có không bị thay đổi.",
+  "Your latest input is now part of the document, so what gets signed has changed. Nothing was signed: check the summary above, then sign again.":
+    "Nội dung bạn vừa nhập đã được đưa vào tài liệu nên phần sẽ được ký đã thay đổi. Chưa có gì được ký: hãy xem lại phần tóm tắt ở trên rồi ký lại.",
   "The file is signed as it is: nothing else in it changes.": "Tệp được ký nguyên trạng: không có gì khác trong tệp thay đổi.",
-  "A rewritten copy of the file is signed. Existing signatures and the password protection are not kept in that copy.":
-    "Một bản sao được ghi lại của tệp sẽ được ký. Các chữ ký hiện có và mật khẩu bảo vệ không được giữ trong bản sao đó.",
+  "A new copy of the file is signed. Existing signatures and the password protection are not kept in that copy.":
+    "Một bản sao mới của tệp sẽ được ký. Các chữ ký hiện có và mật khẩu bảo vệ không được giữ trong bản sao đó.",
   "1 object you added": "1 đối tượng bạn đã thêm",
   "{count} objects you added": "{count} đối tượng bạn đã thêm",
   "1 redaction or blur mark": "1 vùng che hoặc làm mờ",
@@ -159,7 +174,7 @@ export default {
   "Reason: {reason}": "Lý do: {reason}",
   "Location: {location}": "Địa điểm: {location}",
   "Nobody can change or sign the file afterwards without invalidating this signature. Leave it off when others still have to sign.":
-    "Sau đó không ai có thể thay đổi hoặc ký thêm vào tệp mà không làm chữ ký này mất hiệu lực. Hãy để trống nếu còn người khác cần ký.",
+    "Sau đó không ai có thể thay đổi hoặc ký thêm vào tệp mà không làm chữ ký này mất hiệu lực. Hãy bỏ chọn mục này nếu còn người khác cần ký.",
   "Only the first signature of a document can lock it, and this document is already signed.": "Chỉ chữ ký đầu tiên của tài liệu mới có thể khóa tài liệu, mà tài liệu này đã được ký.",
   "Name of the signed file": "Tên tệp đã ký",
   "The signed file is downloaded and then reopened here, so that you can check the signature at once.": "Tệp đã ký được tải xuống rồi mở lại tại đây để bạn kiểm tra chữ ký ngay.",
@@ -173,13 +188,15 @@ export default {
     "Chữ ký số mới không qua được bước kiểm tra nên không có tệp nào được tải xuống. Tài liệu của bạn không thay đổi.",
   "The document could not be prepared, so nothing was signed. Your document is unchanged.": "Không chuẩn bị được tài liệu nên chưa ký gì. Tài liệu của bạn không thay đổi.",
   "The page of the signature position is no longer in the document. Choose the position again.": "Trang chứa vị trí ký không còn trong tài liệu. Hãy chọn lại vị trí ký.",
-  "Signed. The signed file was downloaded and reopened. Any further edit will invalidate the signature.":
-    "Đã ký. Tệp đã ký được tải xuống và mở lại. Mọi chỉnh sửa tiếp theo sẽ làm chữ ký mất hiệu lực.",
+  "Signed. The signed file was downloaded and reopened. If you edit it further, the copy you download will no longer carry the signature or its visible box; the signed file is not changed.":
+    "Đã ký. Tệp đã ký được tải xuống và mở lại. Nếu bạn chỉnh sửa tiếp, bản sao bạn tải xuống sẽ không còn chữ ký số và khung chữ ký hiển thị trên trang; tệp đã ký không bị thay đổi.",
   "Signed. The signed file was downloaded, but it could not be reopened here.": "Đã ký. Tệp đã ký được tải xuống nhưng không mở lại được tại đây.",
+  "Signed. The signed file was downloaded. You chose not to open it here: the editor still shows the document as it was.":
+    "Đã ký. Tệp đã ký đã được tải xuống. Bạn đã chọn không mở tệp đó tại đây: trình chỉnh sửa vẫn hiển thị tài liệu như trước.",
 
   // ---- before the drawer
   "Signing with a certificate is not available here": "Chưa thể ký số tại đây",
-  "Reading, editing and the picture signature keep working. Checking existing signatures also needs a secure connection.":
+  "Reading, editing and placing a signature image keep working. Checking existing signatures also needs a secure connection.":
     "Việc đọc, chỉnh sửa và chèn hình chữ ký vẫn hoạt động. Kiểm tra các chữ ký số hiện có cũng cần kết nối bảo mật.",
   "This document is already signed": "Tài liệu này đã được ký",
   "This document has 1 signature, and you made changes that are not in any file yet. Choose what gets signed.":
@@ -189,27 +206,27 @@ export default {
   "The document combines pages of several files or was rebuilt, so the existing signatures cannot be kept.":
     "Tài liệu ghép trang từ nhiều tệp hoặc đã được dựng lại nên không thể giữ các chữ ký hiện có.",
   "Add my signature only": "Chỉ thêm chữ ký của tôi",
-  "Your 1 change is discarded. The file stays as it was signed, so the existing signatures stay valid.":
-    "1 thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có vẫn hợp lệ.",
-  "Your {count} changes are discarded. The file stays as it was signed, so the existing signatures stay valid.":
-    "{count} thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có vẫn hợp lệ.",
-  "Your changes are discarded. The file stays as it was signed, so the existing signatures stay valid.":
-    "Các thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có vẫn hợp lệ.",
+  "Your 1 change is discarded. The file stays as it was signed, so the existing signatures are not changed.":
+    "1 thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có không bị thay đổi.",
+  "Your {count} changes are discarded. The file stays as it was signed, so the existing signatures are not changed.":
+    "{count} thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có không bị thay đổi.",
+  "Your changes are discarded. The file stays as it was signed, so the existing signatures are not changed.":
+    "Các thay đổi của bạn sẽ bị bỏ. Tệp được giữ nguyên như khi đã ký nên các chữ ký hiện có không bị thay đổi.",
   "Apply my edits and sign": "Áp dụng chỉnh sửa rồi ký",
-  "The document is rewritten with your edits and then signed. The existing signatures are not kept in the signed copy.":
-    "Tài liệu được ghi lại cùng các chỉnh sửa của bạn rồi mới ký. Các chữ ký hiện có không được giữ trong bản đã ký.",
+  "A new copy of the document is made with your edits and then signed. The existing signatures are not kept in the signed copy.":
+    "Một bản sao mới của tài liệu được tạo cùng các chỉnh sửa của bạn rồi mới ký. Các chữ ký hiện có không được giữ trong bản đã ký.",
   "This document was locked by its signer": "Tài liệu đã được người ký khóa",
-  "You can sign a copy instead: the copy is rewritten, and the existing signatures are not kept in it.":
-    "Bạn có thể ký một bản sao: bản sao được ghi lại và không giữ các chữ ký hiện có.",
-  "Sign a rewritten copy": "Ký bản sao được ghi lại",
+  "You can sign a new copy instead. The existing signatures are not kept in it.":
+    "Bạn có thể ký một bản sao mới. Bản sao này không giữ các chữ ký hiện có.",
+  "Sign a new copy": "Ký bản sao mới",
   "This file cannot be signed as it is": "Không thể ký tệp này ở trạng thái hiện tại",
-  "The editor can do that now: a decrypted, rewritten copy will be signed instead. The signed copy opens without a password, and existing signatures are not kept in it.":
-    "Trình chỉnh sửa có thể làm việc đó ngay: một bản sao đã giải mã và được ghi lại sẽ được ký thay thế. Bản đã ký mở được mà không cần mật khẩu và không giữ các chữ ký hiện có.",
-  "The editor can do that now: a rewritten copy will be signed instead. Existing signatures are not kept in that copy.":
-    "Trình chỉnh sửa có thể làm việc đó ngay: một bản sao được ghi lại sẽ được ký thay thế. Các chữ ký hiện có không được giữ trong bản sao đó.",
+  "The editor can do that now: a new, decrypted copy will be signed instead. The signed copy opens without a password, and existing signatures are not kept in it.":
+    "Trình chỉnh sửa có thể làm việc đó ngay: một bản sao mới đã giải mã sẽ được ký thay thế. Bản đã ký mở được mà không cần mật khẩu và không giữ các chữ ký hiện có.",
+  "The editor can do that now: a new copy will be signed instead. Existing signatures are not kept in that copy.":
+    "Trình chỉnh sửa có thể làm việc đó ngay: một bản sao mới sẽ được ký thay thế. Các chữ ký hiện có không được giữ trong bản sao đó.",
   "This file cannot be signed here": "Không thể ký tệp này tại đây",
-  "A signature vouches for what a reader sees, and the editor cannot be sure that other PDF programs show this file the way it is shown here. It is therefore not signed, and a rewritten copy cannot be made from it.":
-    "Chữ ký số bảo đảm cho nội dung mà người đọc nhìn thấy, trong khi trình chỉnh sửa không thể chắc chắn rằng các chương trình PDF khác hiển thị tệp này giống như ở đây. Vì vậy tệp không được ký số, và cũng không thể tạo bản sao ghi lại từ tệp này.",
+  "A signature vouches for what a reader sees, and the editor cannot be sure that other PDF programs show this file the way it is shown here. It is therefore not signed, and a new copy cannot be made from it.":
+    "Chữ ký số bảo đảm cho nội dung mà người đọc nhìn thấy, trong khi trình chỉnh sửa không thể chắc chắn rằng các chương trình PDF khác hiển thị tệp này giống như ở đây. Vì vậy tệp không được ký số, và cũng không thể tạo bản sao mới từ tệp này.",
   "Print the file to a new PDF or repair it with another program, then open and sign the new file.": "Hãy in tệp ra một tệp PDF mới hoặc sửa tệp bằng chương trình khác, rồi mở và ký số tệp mới.",
 
   // ---- the Signatures panel and the banner
@@ -218,25 +235,38 @@ export default {
     "Tài liệu này đã được ký, nhưng không thể kiểm tra chữ ký số tại đây vì trang chưa được mở qua kết nối bảo mật (https).",
   "This document is signed, but its signatures could not be checked.": "Tài liệu này đã được ký, nhưng không kiểm tra được các chữ ký số.",
   "This document is signed. The file is large, so its signatures are checked only when you ask for it in the Signatures panel.":
-    "Tài liệu này đã được ký. Tệp lớn nên các chữ ký số chỉ được kiểm tra khi bạn yêu cầu trong bảng Chữ ký.",
-  "1 signature is invalid.": "1 chữ ký số không hợp lệ.",
-  "{count} signatures are invalid.": "{count} chữ ký số không hợp lệ.",
-  "1 signature could not be verified.": "Không thể xác minh 1 chữ ký số.",
-  "{count} signatures could not be verified.": "Không thể xác minh {count} chữ ký số.",
-  "Signed, but 1 signer could not be verified.": "Đã ký, nhưng chưa xác minh được 1 người ký.",
-  "Signed, but {count} signers could not be verified.": "Đã ký, nhưng chưa xác minh được {count} người ký.",
-  "Signed by 1 person. The signature is valid.": "Được ký bởi 1 người. Chữ ký số hợp lệ.",
-  "Signed by {count} people. All signatures are valid.": "Được ký bởi {count} người. Mọi chữ ký số đều hợp lệ.",
+    "Tài liệu này đã được ký. Tệp lớn nên các chữ ký số chỉ được kiểm tra khi bạn yêu cầu trong bảng Chữ ký số.",
+  "This document has 1 digital signature. It is valid.": "Tài liệu có 1 chữ ký số. Chữ ký hợp lệ.",
+  "This document has {count} digital signatures. All are valid.": "Tài liệu có {count} chữ ký số. Tất cả đều hợp lệ.",
+  "This document has 1 digital signature. It carries warnings.": "Tài liệu có 1 chữ ký số. Chữ ký hợp lệ nhưng có cảnh báo.",
+  "This document has {count} digital signatures. 1 carries warnings.": "Tài liệu có {count} chữ ký số. 1 chữ ký có cảnh báo.",
+  "This document has {count} digital signatures. {bad} carry warnings.": "Tài liệu có {count} chữ ký số. {bad} chữ ký có cảnh báo.",
+  "This document has 1 digital signature. Its signer is not verified.": "Tài liệu có 1 chữ ký số. Chưa xác minh người ký.",
+  "This document has {count} digital signatures. 1 has a signer that is not verified.": "Tài liệu có {count} chữ ký số. 1 chữ ký chưa xác minh người ký.",
+  "This document has {count} digital signatures. {bad} have a signer that is not verified.": "Tài liệu có {count} chữ ký số. {bad} chữ ký chưa xác minh người ký.",
+  "This document has 1 digital signature. It could not be verified.": "Tài liệu có 1 chữ ký số. Không thể kiểm tra chữ ký này.",
+  "This document has {count} digital signatures. 1 could not be verified.": "Tài liệu có {count} chữ ký số. Không thể kiểm tra 1 chữ ký.",
+  "This document has {count} digital signatures. {bad} could not be verified.": "Tài liệu có {count} chữ ký số. Không thể kiểm tra {bad} chữ ký.",
+  "This document has 1 digital signature. It was made with a certificate that was not valid.": "Tài liệu có 1 chữ ký số. Chữ ký được tạo bằng chứng thư số không hợp lệ.",
+  "This document has {count} digital signatures. 1 was made with a certificate that was not valid.": "Tài liệu có {count} chữ ký số. 1 chữ ký được tạo bằng chứng thư số không hợp lệ.",
+  "This document has {count} digital signatures. {bad} were made with a certificate that was not valid.": "Tài liệu có {count} chữ ký số. {bad} chữ ký được tạo bằng chứng thư số không hợp lệ.",
+  "This document has 1 digital signature. It is invalid.": "Tài liệu có 1 chữ ký số. Chữ ký không hợp lệ.",
+  "This document has {count} digital signatures. 1 is invalid.": "Tài liệu có {count} chữ ký số. 1 chữ ký không hợp lệ.",
+  "This document has {count} digital signatures. {bad} are invalid.": "Tài liệu có {count} chữ ký số. {bad} chữ ký không hợp lệ.",
+  "A timestamp of this document is invalid.": "Một dấu thời gian của tài liệu không hợp lệ.",
   "You changed the document: the copy you download will not carry these signatures.": "Bạn đã thay đổi tài liệu: bản bạn tải xuống sẽ không còn các chữ ký số này.",
-  "Show signatures": "Xem chữ ký",
+  "Show signatures": "Xem chữ ký số",
   "You changed this document. The copy you download or sign will not carry the signatures listed here; the signed original file is not changed.":
     "Bạn đã thay đổi tài liệu này. Bản bạn tải xuống hoặc ký sẽ không còn các chữ ký số liệt kê ở đây; tệp gốc đã ký không bị thay đổi.",
   "Check the signatures now": "Kiểm tra chữ ký số ngay",
   "This document has no digital signatures.": "Tài liệu này không có chữ ký số.",
   "Open a document to see its digital signatures.": "Hãy mở một tài liệu để xem các chữ ký số.",
-  "A digital signature is checked with the certificate inside it. A picture of a signature on a page proves nothing and is not listed here.":
+  "A digital signature is checked with the certificate inside it. An image of a signature on a page proves nothing and is not listed here.":
     "Chữ ký số được kiểm tra bằng chứng thư số nằm trong chính chữ ký. Hình chữ ký trên trang không chứng minh được gì và không được liệt kê ở đây.",
   "Valid, authority not verified": "Hợp lệ, chưa xác minh tổ chức cấp",
+  "Valid, with warnings": "Hợp lệ, có cảnh báo",
+  "Signer's certificate not valid": "Chứng thư số của người ký không hợp lệ",
+  "Certificate of the timestamp service not valid": "Chứng thư số của dịch vụ cấp dấu thời gian không hợp lệ",
   "Locked by the signer": "Người ký đã khóa",
   "Certified by the signer": "Người ký đã chứng thực",
   "Document timestamp": "Dấu thời gian của tài liệu",
@@ -247,6 +277,10 @@ export default {
     "Ký lúc {time} (thời gian của dấu thời gian trong chữ ký số; dịch vụ cấp dấu thời gian chưa được xác minh nên thời gian này chưa được chứng minh)",
   "Signed {time} (time stated by the signer; it is not proven)": "Ký lúc {time} (thời gian do người ký khai; chưa được chứng minh)",
   "The signing time is not stated.": "Không ghi thời gian ký.",
+  "The time of the timestamp is not stated.": "Dấu thời gian không ghi thời gian.",
+  "The time stated in the timestamp ({time}) could not be checked here.": "Thời điểm ghi trong dấu thời gian ({time}) không kiểm tra được tại đây.",
+  "The time stated in the timestamp of this signature ({time}) could not be checked here, and the signer states no time.":
+    "Thời điểm ghi trong dấu thời gian của chữ ký số này ({time}) không kiểm tra được tại đây, và người ký không ghi thời gian ký.",
   "What was checked": "Những gì đã kiểm tra",
   "Signed content unchanged": "Nội dung đã ký không thay đổi",
   "Signed content changed": "Nội dung đã ký bị thay đổi",
@@ -254,14 +288,26 @@ export default {
   "Signature matches the certificate": "Chữ ký số khớp với chứng thư số",
   "Signature does not match the certificate": "Chữ ký số không khớp với chứng thư số",
   "Signature could not be checked": "Không kiểm tra được chữ ký số",
-  "Covers the whole document": "Bao phủ toàn bộ tài liệu",
-  "Covers only a part of the file": "Chỉ bao phủ một phần của tệp",
-  "Covers an earlier version": "Bao phủ một phiên bản trước",
-  "Coverage unknown": "Không rõ phạm vi bao phủ",
+  "Covers the whole document": "Phạm vi ký: toàn bộ tài liệu",
+  "Covers only a part of the file": "Phạm vi ký: chỉ một phần của tệp",
+  "Covers an earlier version": "Chỉ ký một phiên bản trước",
+  "Coverage unknown": "Không rõ phạm vi ký",
+  // (the same facts on the card of a document timestamp: a timestamp is never called a signature)
+  "Timestamped content unchanged": "Nội dung được đóng dấu thời gian không thay đổi",
+  "Content does not match the timestamp": "Nội dung không khớp với dấu thời gian",
+  "Timestamp matches the certificate of its service": "Dấu thời gian khớp với chứng thư số của dịch vụ cấp",
+  "Timestamp does not match the certificate of its service": "Dấu thời gian không khớp với chứng thư số của dịch vụ cấp",
+  "Timestamp could not be checked": "Không kiểm tra được dấu thời gian",
+  "The timestamp covers the whole document": "Phạm vi của dấu thời gian: toàn bộ tài liệu",
+  "The timestamp covers only a part of the file": "Phạm vi của dấu thời gian: chỉ một phần của tệp",
+  "The timestamp covers an earlier version": "Dấu thời gian chỉ áp dụng cho một phiên bản trước",
+  "What the timestamp covers is unknown": "Không rõ phạm vi của dấu thời gian",
   "Revocation was not checked": "Chưa kiểm tra việc thu hồi chứng thư số",
   "No visible mark on the page": "Không có dấu hiển thị trên trang",
   "Go to its page": "Đến trang của chữ ký",
   "Go to signature": "Đến chữ ký",
+  "Go to timestamp": "Đến dấu thời gian",
+  "Go to the timestamp's page": "Đến trang của dấu thời gian",
   "Certificate details": "Chi tiết chứng thư số",
   "Serial number": "Số sê-ri",
   "SHA-256 fingerprint": "Dấu vân tay SHA-256",
@@ -269,20 +315,31 @@ export default {
   "Document signed with": "Thuật toán ký tài liệu",
   "Signature format": "Định dạng chữ ký số",
   "Signature field": "Trường chữ ký",
+  "Technical name": "Tên kỹ thuật",
   "1 signature": "1 chữ ký số",
   "{count} signatures": "{count} chữ ký số",
   "1 timestamp": "1 dấu thời gian",
   "{count} timestamps": "{count} dấu thời gian",
   "data for checking signatures": "dữ liệu dùng để kiểm tra chữ ký số",
   "Not modified since signing": "Chưa bị thay đổi sau khi ký",
-  "This signature covers an earlier version of the document. Added later: {items}.": "Chữ ký số này bao phủ một phiên bản trước của tài liệu. Được thêm sau đó: {items}.",
+  "This signature covers an earlier version of the document. Added later: {items}.": "Chữ ký số này chỉ ký một phiên bản trước của tài liệu. Được thêm sau đó: {items}.",
+  "This signature covers an earlier version of the document. What was added afterwards is not covered by any signature.":
+    "Chữ ký số này chỉ ký một phiên bản trước của tài liệu. Phần được thêm sau đó không được chữ ký số nào bảo đảm.",
   "This signature covers an earlier version of the document. The document was changed after it was signed.":
-    "Chữ ký số này bao phủ một phiên bản trước của tài liệu. Tài liệu đã bị thay đổi sau khi ký.",
+    "Chữ ký số này chỉ ký một phiên bản trước của tài liệu. Tài liệu đã bị thay đổi sau khi ký.",
   "This signature covers an earlier version of the document. What was changed afterwards could not be determined.":
-    "Chữ ký số này bao phủ một phiên bản trước của tài liệu. Không xác định được những gì đã thay đổi sau đó.",
+    "Chữ ký số này chỉ ký một phiên bản trước của tài liệu. Không xác định được những gì đã thay đổi sau đó.",
   "Modified after signing": "Đã bị thay đổi sau khi ký",
-  "This signature covers only a part of the file.": "Chữ ký số này chỉ bao phủ một phần của tệp.",
+  "This signature covers only a part of the file.": "Chữ ký số này chỉ ký một phần của tệp.",
   "Whether the document was changed could not be checked.": "Không kiểm tra được tài liệu có bị thay đổi hay không.",
+  // (the integrity line of a document timestamp)
+  "Not modified since the timestamp": "Chưa bị thay đổi kể từ khi có dấu thời gian",
+  "This timestamp covers an earlier version of the document. Added later: {items}.": "Dấu thời gian này chỉ áp dụng cho một phiên bản trước của tài liệu. Được thêm sau đó: {items}.",
+  "This timestamp covers an earlier version of the document. What was added afterwards is not covered by any signature.": "Dấu thời gian này chỉ áp dụng cho một phiên bản trước của tài liệu. Phần được thêm sau đó không được chữ ký số nào bảo đảm.",
+  "This timestamp covers an earlier version of the document. The document was changed after the timestamp.": "Dấu thời gian này chỉ áp dụng cho một phiên bản trước của tài liệu. Tài liệu đã bị thay đổi sau khi có dấu thời gian.",
+  "This timestamp covers an earlier version of the document. What was changed afterwards could not be determined.": "Dấu thời gian này chỉ áp dụng cho một phiên bản trước của tài liệu. Không xác định được những gì đã thay đổi sau đó.",
+  "The document as it is does not match the timestamp": "Tài liệu hiện tại không khớp với dấu thời gian",
+  "This timestamp covers only a part of the file.": "Dấu thời gian này chỉ áp dụng cho một phần của tệp.",
   "The signer's certificate leads to {name}, which is in your list of trusted certificates.": "Chứng thư số của người ký dẫn đến {name}, vốn nằm trong danh sách chứng thư số tin cậy của bạn.",
   "The signer's certificate is in your list of trusted certificates.": "Chứng thư số của người ký nằm trong danh sách chứng thư số tin cậy của bạn.",
   "Self-signed certificate: the signer's identity is not confirmed": "Chứng thư số tự ký: danh tính người ký chưa được xác nhận",
@@ -307,12 +364,24 @@ export default {
   "The signer's identity was not checked because the signature itself could not be verified.": "Chưa kiểm tra danh tính người ký vì chính chữ ký số không xác minh được.",
   "The signer's identity was not checked because the signature does not match the certificate.": "Chưa kiểm tra danh tính người ký vì chữ ký số không khớp với chứng thư số.",
   "The issuer is not in your list of trusted certificates on this device.": "Tổ chức cấp không nằm trong danh sách chứng thư số tin cậy trên thiết bị này.",
+  // (the trust line of a document timestamp: its certificate is the one of a timestamp service, not of a signer)
+  "The certificate of the timestamp service leads to {name}, which is in your list of trusted certificates.": "Chứng thư số của dịch vụ cấp dấu thời gian dẫn đến {name}, vốn nằm trong danh sách chứng thư số tin cậy của bạn.",
+  "The certificate of the timestamp service is in your list of trusted certificates.": "Chứng thư số của dịch vụ cấp dấu thời gian nằm trong danh sách chứng thư số tin cậy của bạn.",
+  "Self-signed certificate: the identity of the timestamp service is not confirmed": "Chứng thư số tự ký: danh tính của dịch vụ cấp dấu thời gian chưa được xác nhận",
+  "A certificate between the timestamp service and its issuer could not be checked here, so the identity of the timestamp service is not confirmed.": "Không kiểm tra được tại đây một chứng thư số nằm giữa dịch vụ cấp dấu thời gian và tổ chức cấp, nên danh tính của dịch vụ cấp dấu thời gian chưa được xác nhận.",
+  "The certificates lead to {name} in your list of trusted certificates, but the chain breaks a rule, so the identity of the timestamp service is not confirmed.": "Các chứng thư số dẫn đến {name} trong danh sách chứng thư số tin cậy của bạn, nhưng chuỗi chứng thư số vi phạm một quy tắc, nên danh tính của dịch vụ cấp dấu thời gian chưa được xác nhận.",
+  "The chain of certificates breaks a rule, so the identity of the timestamp service is not confirmed.": "Chuỗi chứng thư số vi phạm một quy tắc, nên danh tính của dịch vụ cấp dấu thời gian chưa được xác nhận.",
+  "The timestamp does not contain the certificate of its service.": "Dấu thời gian không chứa chứng thư số của dịch vụ cấp.",
+  "The identity of the timestamp service was not checked because the timestamp itself could not be verified.": "Chưa kiểm tra danh tính của dịch vụ cấp dấu thời gian vì chính dấu thời gian không xác minh được.",
+  "The identity of the timestamp service was not checked because the timestamp does not match the certificate.": "Chưa kiểm tra danh tính của dịch vụ cấp dấu thời gian vì dấu thời gian không khớp với chứng thư số.",
 
   // ---- trusted certificates on this device
   "Trusted certificates on this device": "Chứng thư số tin cậy trên thiết bị này",
   "Trusted certificates on this device ({count})": "Chứng thư số tin cậy trên thiết bị này ({count})",
   "This list is your own decision and stays in this browser on this device: a signature whose certificate leads to a certificate listed here is shown as Valid. Only public certificates are kept (.cer, .crt or .pem files).":
     "Danh sách này do chính bạn quyết định và chỉ nằm trong trình duyệt này trên thiết bị này: chữ ký số có chứng thư số dẫn đến một chứng thư số trong danh sách sẽ được hiển thị là Hợp lệ. Chỉ chứng thư số công khai được lưu (tệp .cer, .crt hoặc .pem).",
+  "Your session has ended, so changes to this list are kept only until you leave the editor or sign in again.":
+    "Phiên đăng nhập đã kết thúc nên các thay đổi trong danh sách này chỉ được giữ đến khi bạn rời khỏi trình chỉnh sửa hoặc đăng nhập lại.",
   "No certificate is trusted yet, so every signer is shown as not verified.": "Chưa có chứng thư số tin cậy nào nên mọi người ký đều được hiển thị là chưa xác minh.",
   "Add a certificate": "Thêm chứng thư số",
   "Issued by {name}": "Cấp bởi {name}",
@@ -331,7 +400,7 @@ export default {
 
   // ---- the signature picture
   "Add signature": "Thêm chữ ký",
-  "Signature picture for the stamp": "Hình chữ ký cho mẫu chữ ký",
+  "Image for the signature appearance": "Hình ảnh cho mẫu chữ ký",
   "Use this signature": "Dùng chữ ký này",
   "Remove saved signature {number}": "Xóa chữ ký đã lưu số {number}",
   "How to make the signature": "Cách tạo chữ ký",
@@ -347,26 +416,28 @@ export default {
   "Type your name to see it in four handwriting styles.": "Nhập họ tên để xem bốn kiểu chữ viết tay.",
   "None of the signature fonts can write every character of this name. Remove unusual characters, or draw the signature instead.":
     "Không phông chữ ký nào viết được mọi ký tự của tên này. Hãy bỏ các ký tự đặc biệt hoặc vẽ chữ ký.",
-  "Choose a picture": "Chọn hình ảnh",
-  "Choose another picture": "Chọn hình ảnh khác",
+  "Choose an image": "Chọn hình ảnh",
+  "Choose another image": "Chọn hình ảnh khác",
   "A photo or a scan of your signature on white paper works best.": "Ảnh chụp hoặc bản quét chữ ký trên giấy trắng cho kết quả tốt nhất.",
   "Remove the white background": "Xóa nền trắng",
   "How much counts as background": "Mức độ xóa nền",
-  "The picture as it will be placed": "Hình ảnh sẽ được chèn",
-  "Reading the picture…": "Đang đọc hình ảnh…",
-  "Nothing is left of the picture with this setting. Move the slider to the left, or keep the background.":
+  "The image as it will be placed": "Hình ảnh sẽ được chèn",
+  "Reading the image…": "Đang đọc hình ảnh…",
+  "Nothing is left of the image with this setting. Move the slider to the left, or keep the background.":
     "Với thiết lập này hình ảnh không còn lại gì. Hãy kéo thanh trượt sang trái hoặc giữ lại nền.",
   "Draw your signature first.": "Hãy vẽ chữ ký trước.",
   "Type your name first.": "Hãy nhập họ tên trước.",
-  "Choose a picture first.": "Hãy chọn hình ảnh trước.",
-  "The signature picture could not be created. Try again.": "Không tạo được hình chữ ký. Hãy thử lại.",
+  "Choose an image first.": "Hãy chọn hình ảnh trước.",
+  "The signature image could not be created. Try again.": "Không tạo được hình chữ ký. Hãy thử lại.",
   "Save signature on this device": "Lưu chữ ký trên thiết bị này",
   "{count} signatures are saved, which is the most this device keeps. Remove one to save another.":
     "Đã lưu {count} chữ ký, là số tối đa thiết bị này lưu được. Hãy xóa bớt một chữ ký để lưu chữ ký khác.",
   "Saved signatures are stored only in this browser on this device. On a shared computer, leave this off.":
-    "Chữ ký đã lưu chỉ nằm trong trình duyệt này trên thiết bị này. Trên máy tính dùng chung, hãy bỏ chọn mục này.",
-  "This places a picture of your signature. A picture does not prove who signed. For a signature that can be verified, use Sign with certificate.":
-    "Thao tác này chèn hình ảnh chữ ký. Hình ảnh không chứng minh được ai đã ký. Để có chữ ký xác minh được, hãy dùng Ký số.",
+    "Chữ ký đã lưu chỉ nằm trong trình duyệt này trên thiết bị này. Trên máy tính dùng chung, đừng chọn mục này.",
+  "Your session has ended, so a saved signature is kept only until you leave the editor or sign in again.":
+    "Phiên đăng nhập đã kết thúc nên chữ ký được lưu chỉ được giữ đến khi bạn rời khỏi trình chỉnh sửa hoặc đăng nhập lại.",
+  "This places an image of your signature. An image does not prove who signed. For a signature that can be verified, use E-sign or Sign with certificate.":
+    "Thao tác này chèn hình ảnh chữ ký. Hình ảnh không chứng minh được ai đã ký. Để có chữ ký xác minh được, hãy dùng Ký điện tử hoặc Ký số.",
   "Click on a page to place the signature, or drag to choose its size.": "Bấm vào trang để đặt chữ ký hoặc kéo để chọn kích thước.",
   "Add date": "Thêm ngày",
   "Select a signature on the page first, then add the date.": "Hãy chọn một chữ ký trên trang trước rồi thêm ngày."

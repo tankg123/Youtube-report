@@ -1,11 +1,14 @@
 // Hooks of the signing feature (kept out of the component files: those export components only).
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useAuth } from "../../../context/AuthContext";
 import { useI18n } from "../../../context/I18nContext";
 import { pristineSourceId } from "../model/selectors.js";
 import { useDocument, useEditor, useFeatureState } from "../ui/editorHooks.js";
 import { renderStamp } from "./certSignFlow.js";
 import { getIdentity, subscribeIdentity } from "./identity.js";
-import { FEATURE_ID, getSignatureShelf, getTrustList, scheduleInspection, signedEntries } from "./state.js";
+import { accountChanged } from "./session.js";
+import { FEATURE_ID, scheduleInspection, signatureShelfOf, signedEntries, trustListOf } from "./state.js";
+import { accountOf } from "./storage.js";
 import { summarize } from "./verdict.js";
 
 /** The bag of the signing feature: { reports, flow, flash } (state.js). */
@@ -20,15 +23,32 @@ export const useSignFlow = () => useSigningBag()?.flow || null;
 /** What the interface may know about the signing identity of this tab (identity.js getIdentity), or null. */
 export const useIdentity = () => useSyncExternalStore(subscribeIdentity, getIdentity);
 
-/** The saved signature pictures of this device, newest first. */
+/**
+ * The account whose lists the signing feature uses: accountOf(useAuth().user), null when nobody is signed in
+ * (the session ended while the page stayed open). Every component that uses it also keeps the account of the
+ * code outside React in step (session.js accountChanged): when it changes, everything the signing feature
+ * kept for the previous account is forgotten (the certificate, the remembered appearance, an open flow, the
+ * lists kept for the page only) and the signatures are checked again against the trust list of the new
+ * account. SignatureBanner.jsx, which is always mounted, makes sure this happens before a document is inspected.
+ */
+export function useSigningAccount() {
+  const editor = useEditor();
+  const account = accountOf(useAuth()?.user);
+  useEffect(() => {
+    accountChanged(editor, account);
+  }, [editor, account]);
+  return account;
+}
+
+/** The saved signature pictures of the signed-in user on this device, newest first. */
 export function useSavedSignatures() {
-  const shelf = getSignatureShelf();
+  const shelf = signatureShelfOf(useSigningAccount());
   return useSyncExternalStore(shelf.subscribe, shelf.list);
 }
 
-/** The certificates the user trusts on this device. */
+/** The certificates the signed-in user trusts on this device. */
 export function useTrustedCertificates() {
-  const list = getTrustList();
+  const list = trustListOf(useSigningAccount());
   return useSyncExternalStore(list.subscribe, list.list);
 }
 
@@ -57,8 +77,10 @@ export function useSignatures() {
 
 /**
  * The stamp of the open signing flow as a picture for a rectangle of `width` x `height` points:
- * { url (PNG data URL), empty, clipped } or null while it is painted. It follows every setting of the flow,
- * the identity and the language; the last picture stays on screen until the next one is ready.
+ * { url (PNG data URL), empty, clipped, fontSize, dropped } or null while it is painted (fontSize: the size of
+ * its text in points, null without text; dropped: the keys of the details that do not fit, appearanceLayout.js).
+ * It follows every setting of the flow, the identity and the language; the last picture stays on screen until
+ * the next one is ready.
  */
 export function useStampPreview(width, height, enabled = true) {
   const editor = useEditor();
@@ -74,7 +96,7 @@ export function useStampPreview(width, height, enabled = true) {
     let live = true;
     renderStamp(editor, { width: w, height: h })
       .then((stamp) => {
-        if (live) setPreview({ url: stamp.dataUrl, empty: stamp.empty, clipped: stamp.clipped });
+        if (live) setPreview({ url: stamp.dataUrl, empty: stamp.empty, clipped: stamp.clipped, fontSize: stamp.fontSize ?? null, dropped: stamp.dropped || [] });
       })
       .catch(() => {
         if (live) setPreview(null);

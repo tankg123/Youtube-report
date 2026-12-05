@@ -292,11 +292,12 @@ test("sign: negative controls (a flipped byte in the signed range, a flipped sig
   const bad = (await inspect(forged)).signatures[0];
   assert.deepEqual([bad.digestMatches, bad.signatureValid, bad.verdict], [true, false, "invalid"]);
   assert.ok(bad.problems.some((entry) => entry.code === "SIGN_SIGNATURE_INVALID"));
-  // bytes appended after the signature that are not a revision: nothing of the document changed
+  // bytes appended after the signature that are not a revision: nothing of the document changed, but nothing
+  // explains them either (NOTES M4.1 of the second review, the reviewer's f1): a warning, never plain "valid"
   const trailing = new Uint8Array([...signed, ...fromLatin1("\n% a trailing comment\n")]);
   const afterJunk = (await inspect(trailing)).signatures[0];
-  assert.deepEqual([afterJunk.digestMatches, afterJunk.signatureValid, afterJunk.coverage.status, afterJunk.coverage.laterRevisions, afterJunk.changesAfterSigning.unchanged, afterJunk.verdict], [true, true, "revision", 0, true, "valid"]);
-  assert.deepEqual(afterJunk.problems.map((entry) => entry.code), ["SIGN_LATER_REVISIONS"]);
+  assert.deepEqual([afterJunk.digestMatches, afterJunk.signatureValid, afterJunk.coverage.status, afterJunk.coverage.laterRevisions, afterJunk.changesAfterSigning.unchanged, afterJunk.verdict], [true, true, "revision", 0, true, "valid-with-warnings"]);
+  assert.deepEqual(afterJunk.problems.map((entry) => [entry.code, entry.severity]), [["SIGN_LATER_REVISIONS", "info"], ["SIGN_CHANGE_UNEXPLAINED_DATA", "warning"]]);
   assert.notEqual(verifyIndependently(trailing).byteRange[2] + verifyIndependently(trailing).byteRange[3], trailing.length);
 });
 

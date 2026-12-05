@@ -123,6 +123,18 @@ const onPage = (paged, whole, fill) => ({
   fill
 });
 
+/**
+ * An entry that has a form of its own on the card of a document timestamp: a timestamp is never called a
+ * signature. The caller says whose card it is with context = { kind: "document-timestamp" }, or (where it reaches
+ * this module only through editor.messages, which passes no context of its own) with the parameter
+ * cardOf: "document-timestamp". Without either the entry is what it was.
+ */
+const orOfTimestamp = (entry, ofTimestamp) => ({
+  all: [...entry.all, ...ofTimestamp.all],
+  pick: (params, context) => ((isObject(context) && context.kind === "document-timestamp") || params.cardOf === "document-timestamp" ? ofTimestamp : entry).pick(params, context),
+  fill: entry.fill
+});
+
 /** Words for the values of an enumerated parameter (looked up when the sentence is built). */
 const WORD_LISTS = [];
 function words(table, otherwise) {
@@ -163,6 +175,7 @@ const elsewhereWords = words({
   metadata: tk("the document properties"),
   form: tk("form fields (names, hints or values)"),
   annotation: tk("comments and notes"),
+  link: tk("link addresses"),
   attachment: tk("attached files"),
   structure: tk("the accessibility tags")
 }, tk("other hidden parts of the file"));
@@ -228,7 +241,7 @@ const ENTRIES = {
     (params) => ({ fontKey: fontName(params.fontKey) })
   ),
   EXPORT_ASSET_MISSING: fixed(GENERIC),
-  EXPORT_IMAGE_INVALID: fixed(tk("One of the pictures you added cannot be stored in a PDF. Remove that picture or add it again as PNG or JPEG, then try again.")),
+  EXPORT_IMAGE_INVALID: fixed(tk("One of the images you added cannot be stored in a PDF. Remove that image or add it again as PNG or JPEG, then try again.")),
   EXPORT_AUDIT_FAILED: fixed(tk("The editor checked the file it had built and found a fault in it, so nothing was saved. Your work is still open. Try again.")),
   EXPORT_DOCUMENT_UNREADABLE: fixed(NOT_CREATED),
   EXPORT_FAILED: fixed(NOT_CREATED),
@@ -270,10 +283,20 @@ const ENTRIES = {
     tk("The file {source} has attached files ({files}). They are not in the downloaded file."),
     tk("This document has attached files ({files}). They are not in the downloaded file.")
   ),
-  EXPORT_RESOURCES_NOT_PRUNED: withFile(
-    tk("Data of pages you removed may still be inside the downloaded file. For {pages} of the pages kept from the file {source}, the editor could not make sure that nothing of a removed page comes along with them. The removed pages are not shown, but their pictures or text might be recovered from the file. Do not share it if the removed pages are confidential."),
-    tk("Data of pages you removed may still be inside the downloaded file. For {pages} of the pages you kept, the editor could not make sure that nothing of a removed page comes along with them. The removed pages are not shown, but their pictures or text might be recovered from the file. Do not share it if the removed pages are confidential.")
-  ),
+  // (certain: the export engine found that kept pages still reach what a removed page shows; review 2, privacy#5)
+  EXPORT_RESOURCES_NOT_PRUNED: {
+    all: [
+      tk("Data of pages you removed may still be inside the downloaded file. For {pages} of the pages kept from the file {source}, the editor could not make sure that nothing of a removed page comes along with them. The removed pages are not shown, but their images or text might be recovered from the file. Do not share it if the removed pages are confidential."),
+      tk("Data of pages you removed may still be inside the downloaded file. For {pages} of the pages you kept, the editor could not make sure that nothing of a removed page comes along with them. The removed pages are not shown, but their images or text might be recovered from the file. Do not share it if the removed pages are confidential."),
+      tk("Data of pages you removed is still inside the downloaded file: {pages} of the pages kept from the file {source} still carry images or text that a removed page shows. The removed pages are not shown, but that content can be recovered from the file. Do not share it if the removed pages are confidential."),
+      tk("Data of pages you removed is still inside the downloaded file: {pages} of the pages you kept still carry images or text that a removed page shows. The removed pages are not shown, but that content can be recovered from the file. Do not share it if the removed pages are confidential.")
+    ],
+    pick(params, context) {
+      const named = fileName(params.source, context) ? 0 : 1;
+      return this.all[(params.certain === true ? 2 : 0) + named];
+    },
+    fill: (params, context) => ({ ...plainValues(params), source: fileName(params.source, context) || MISSING })
+  },
   EXPORT_PAGE_CONTENT_UNREADABLE: fixed(
     tk("The content of page {page} could not be read. What you added to that page may sit in a different place in the downloaded file: check that page."),
     (params) => ({ page: pageNumber(params.page) })
@@ -293,6 +316,10 @@ const ENTRIES = {
     tk("The editor could not confirm that the content under the marks on page {page} was removed, so nothing was saved: a file that might still show hidden content is never created. Your work is still open. Try again."),
     tk("The editor could not confirm that the content under the marks was removed, so nothing was saved: a file that might still show hidden content is never created. Your work is still open. Try again.")
   ),
+  REDACT_FONT_NOT_LOADED: onPage(
+    tk("A font of page {page} did not finish loading in time, so the page could not be checked and nothing was saved. Your work is still open. Try again."),
+    tk("A font of the document did not finish loading in time, so its pages could not be checked and nothing was saved. Your work is still open. Try again.")
+  ),
 
   // ---- engine/redact: why a page became a picture, or why a replaced line could not be erased
   REDACT_RASTER_FORCED: fixed(tk("Page {page} was converted to an image, as chosen for this download.")),
@@ -311,23 +338,27 @@ const ENTRIES = {
     (params) => ({ page: display(params.page), where: subcontentWords(params.where) })
   ),
   REDACT_TEXT_AS_CLIP: fixed(tk("Text under a mark on page {page} is used as a cut-out shape and cannot be removed precisely.")),
-  REDACT_IMAGE_IN_TARGET: fixed(tk("A picture on page {page} (for example a scan) reaches into a marked area. A part of a picture cannot be cut out precisely.")),
+  REDACT_IMAGE_IN_TARGET: fixed(tk("An image on page {page} (for example a scan) reaches into a marked area. A part of an image cannot be cut out precisely.")),
   REDACT_VECTOR_IN_TARGET: fixed(tk("Drawings under a mark on page {page} (possibly text drawn as outlines) cannot be removed precisely.")),
   REDACT_GLYPHS_REMAIN: fixed(tk("After the precise removal on page {page}, characters were still found under a mark ({count}).")),
   REDACT_TEXT_DISTURBED: fixed(tk("The precise removal on page {page} would have changed text outside the marked areas.")),
   REDACT_STRING_REMAINS: fixed(tk("After the precise removal on page {page}, the removed text could still be found on the page.")),
-  REDACT_PIXELS_REMAIN: fixed(tk("After the text on page {page} was removed, something was still visible under a mark (for example a line, or a picture of text).")),
+  REDACT_PIXELS_REMAIN: fixed(tk("After the text on page {page} was removed, something was still visible under a mark (for example a line, or an image of text).")),
 
   // ---- engine/redact: warnings
   REDACT_FIELD_VALUE_CLEARED: fixed(tk("The form field {field} appears in several places, and one of them was under a mark on page {page}. Its value was deleted in the other places too ({widgets}), because they showed the same hidden value.")),
   REDACT_XFA_REMOVED: fixed(tk("This document kept a second, hidden copy of its form values (XFA). That copy was deleted, so that removed values cannot be read from it.")),
-  REDACT_ANNOTATIONS_FLATTENED: fixed(tk("Page {page} became an image: its links, notes and form fields ({count}) are part of the picture now and no longer work.")),
+  REDACT_ANNOTATIONS_FLATTENED: fixed(tk("Page {page} became an image: its links, notes and form fields ({count}) are part of the image now and no longer work.")),
   REDACT_TEXT_LAYER_INCOMPLETE: fixed(tk("Page {page} became an image. Some of its characters ({glyphs}) could not be kept as searchable text: they are visible, but cannot be found by search or copied.")),
   REDACT_TEXT_LAYER_UNAVAILABLE: fixed(tk("The font for searchable text could not be loaded, so pages that became images have no searchable text. If you need it, reload the page and download again.")),
-  REDACT_TEXT_ELSEWHERE: fixed(
-    tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. Remove or change it there, then download again."),
-    (params) => ({ where: elsewhereWords(params.where), count: display(params.count) })
-  ),
+  // (one sentence per kind of place, each with advice the user can follow in this editor: review 2, privacy#4)
+  REDACT_TEXT_ELSEWHERE: byValue("where", {
+    outline: tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. To remove it, download again and choose to leave the bookmarks out of the file."),
+    metadata: tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. To remove it, download again and choose to leave the document properties out of the file."),
+    form: tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. To remove it, download again and choose to leave the form fields out of the file: the fields and what is filled in them then disappear from the pages."),
+    annotation: tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. The editor can remove it only by converting the pages that hold these comments to images: download again and choose that, or delete the comments with another PDF program."),
+    link: tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. The editor can remove it only by converting the pages that hold these links to images: download again and choose that, or change the links with another PDF program.")
+  }, tk("Text you redacted is repeated in {where}, where no mark reaches (occurrences: {count}). It is still in the downloaded file there. The editor cannot remove it there: remove it with another PDF program before you share the file."), (params) => ({ where: elsewhereWords(params.where), count: display(params.count) })),
   REDACT_ATTACHMENTS_NOT_CHECKED: fixed(tk("This document has attached files ({count}), and the editor does not look inside attached files. If one of them holds the content you redacted (for example the original of this document), it can still be read there. Remove the attachments before you share the file.")),
   REDACT_MOSAIC_NOT_SEEDED: byValue("count", {
     1: tk("1 blurred area gets a new random pattern in every download. Someone who compares several downloads of this document could make out more of the hidden content than one file shows. Share only one of them.")
@@ -350,6 +381,10 @@ const ENTRIES = {
       return Number.isInteger(params.page) && params.page > 0 ? this.all[0] : this.all[1];
     }
   },
+  PIPELINE_RASTER_UNAVAILABLE: onPage(
+    tk("The marks on page {page} can only be applied by converting the page to an image, which is not possible now: parts of the viewer could not be loaded, and the image could lack text or images of the page. So nothing was saved. Your work is still open."),
+    tk("Pages cannot be converted to images now: parts of the viewer could not be loaded, and an image could lack text or images of its page. So nothing was saved. Your work is still open.")
+  ),
   PIPELINE_PAGES_RASTERIZED: byValue("count", {
     1: tk("1 page could not be redacted precisely and was converted to an image (page {pages}). Its remaining text stays searchable; links and form fields on that page were removed.")
   }, tk("{count} pages could not be redacted precisely and were converted to images (pages {pages}). Their remaining text stays searchable; links and form fields on those pages were removed.")),
@@ -372,14 +407,14 @@ const ENTRIES = {
   MODEL_INVALID_SOURCE: fixed(GENERIC),
   MODEL_UNKNOWN_SOURCE: fixed(GENERIC),
   MODEL_LAST_PAGE: fixed(tk("A document needs at least one page, so the last page cannot be deleted.")),
-  MODEL_INVALID_ASSET: fixed(tk("This picture could not be added. Use PNG, JPEG, WebP, GIF, BMP or SVG.")),
+  MODEL_INVALID_ASSET: fixed(tk("This image could not be added. Use PNG, JPEG, WebP, GIF, BMP or SVG.")),
   MODEL_INVALID_ARGUMENT: fixed(GENERIC),
   MODEL_INVALID_CALL: fixed(GENERIC),
   MODEL_TRANSACTION_ASYNC: fixed(GENERIC),
   MODEL_EMPTY_DOCUMENT: fixed(tk("There is nothing to download: the document has no pages.")),
   MODEL_INVALID_STATE: fixed(GENERIC),
   MODEL_SOURCE_BYTES_MISSING: fixed(tk("The editor no longer holds the data of one of the opened files. Open that file again.")),
-  MODEL_ASSET_BYTES_MISSING: fixed(tk("The editor no longer holds the data of one of the pictures. Add that picture again.")),
+  MODEL_ASSET_BYTES_MISSING: fixed(tk("The editor no longer holds the data of one of the images. Add that image again.")),
   MODEL_LAYOUT_MISSING: fixed(GENERIC),
   MODEL_INVALID_LAYOUT: fixed(GENERIC),
 
@@ -390,9 +425,9 @@ const ENTRIES = {
   TEXT_FONT_CORRUPT: fixed(tk("The font {font} arrived damaged and was not used. Reload the page and try again."), (params) => ({ font: fontName(params.font) })),
   TEXT_FONT_NOT_LOADED: fixed(tk("The font {font} is still loading. Try again in a moment."), (params) => ({ font: fontName(params.font) })),
   TEXT_OBJECT_INVALID: fixed(GENERIC),
-  TEXT_RASTERIZED: fixed(tk("This text contains characters that the fonts of the editor cannot write as text. The whole box is exported as a picture: it looks the same, but cannot be found by search or copied.")),
+  TEXT_RASTERIZED: fixed(tk("This text contains characters that the fonts of the editor cannot write as text. The whole box is exported as an image: it looks the same, but cannot be found by search or copied.")),
   TEXT_BASELINE_UNCERTAIN: fixed(tk("This browser reports the position of text lines in an unusual way. Text you add may sit slightly higher or lower in the downloaded file: check the result, or use a current version of Chrome, Edge or Firefox.")),
-  TEXT_RASTER_FAILED: fixed(tk("The picture of a text box could not be made, so the file was not created. Remove the characters that the fonts of the editor cannot write (for example emoji), then try again.")),
+  TEXT_RASTER_FAILED: fixed(tk("The image of a text box could not be made, so the file was not created. Remove the characters that the fonts of the editor cannot write (for example emoji), then try again.")),
 
   // ---- viewer
   VIEW_SOURCE_EXISTS: fixed(GENERIC),
@@ -400,6 +435,7 @@ const ENTRIES = {
   VIEW_PAGE_UNKNOWN: fixed(GENERIC),
   VIEW_FILE_EMPTY: fixed(tk("This file is empty. Choose another file.")),
   VIEW_INVALID_PDF: fixed(tk("This file is not a valid PDF or it is damaged.")),
+  VIEW_NO_PAGES: fixed(tk("This PDF has no pages, so there is nothing to show or edit. Choose another file.")),
   VIEW_PASSWORD_REQUIRED: fixed(tk("This PDF is protected. Enter the password to open it.")),
   VIEW_PASSWORD_INCORRECT: fixed(tk("Incorrect password. Try again.")),
   VIEW_PASSWORD_CANCELLED: fixed(tk("The file was not opened because no password was entered.")),
@@ -408,6 +444,10 @@ const ENTRIES = {
   VIEW_RENDER_FAILED: fixed(tk("Page {pageNumber} could not be displayed. Try again.")),
   VIEW_TEXT_LAYER_FAILED: fixed(tk("The text of page {pageNumber} could not be read: it cannot be selected or searched on screen. The page itself is shown correctly.")),
   VIEW_LINK_LAYER_FAILED: fixed(tk("The links on page {pageNumber} could not be read and cannot be clicked. The page itself is shown correctly.")),
+  VIEW_FONT_TIMEOUT: fixed(tk("The fonts of this page are still loading, so its lines of text cannot be picked yet. Try again in a moment.")),
+  VIEW_ASSETS_UNAVAILABLE: fixed(
+    tk("Parts of the viewer could not be loaded. Some text or images may be missing on the screen, and pages cannot be converted to images. Open the editor again later; if this message stays, tell the administrator of this site.")
+  ),
 
   // ---- engine/sign: environment
   SIGN_NO_WEBCRYPTO: fixed(tk("Signing with a certificate needs a secure connection. Open this site with an address that starts with https, then try again.")),
@@ -475,7 +515,7 @@ const ENTRIES = {
     (params) => ({ pageIndex: pageNumber(params.pageIndex), pageCount: display(params.pageCount) })
   ),
   SIGN_BAD_RECT: fixed(tk("The position of the signature cannot be used. Draw the signature area again inside the page.")),
-  SIGN_BAD_IMAGE: fixed(tk("The picture of the signature could not be used. Create the signature appearance again.")),
+  SIGN_BAD_IMAGE: fixed(tk("The image of the signature could not be used. Create the signature appearance again.")),
   SIGN_BAD_FIELD_NAME: fixed(GENERIC),
   SIGN_FIELD_NAME_TAKEN: fixed(tk("A signature field named {fieldName} already exists in this document and is in use. Choose another field.")),
   SIGN_UNSUPPORTED_FIELD: fixed(tk("The field {fieldName} cannot be signed by this editor. Place the signature somewhere else on the page.")),
@@ -495,29 +535,63 @@ const ENTRIES = {
   SIGN_XREF_CHAIN_DAMAGED: fixed(tk("An older part of the internal index of this file is damaged. The signature was added, but strict programs may not be able to check the earlier versions of the document.")),
   SIGN_NEED_APPEARANCES: fixed(tk("This document contains a form that asks viewers to redraw its fields. Some programs may then redraw or hide a visible signature; the signature itself stays valid.")),
   SIGN_CERTIFIED: byValue("level", {
-    2: tk("This document was certified by its author: only filling in forms and signing are allowed. A new signature keeps the certification valid; other changes would not."),
-    3: tk("This document was certified by its author: only filling in forms, signing and commenting are allowed. A new signature keeps the certification valid; other changes would not.")
+    2: tk("This document was certified by its author: only filling in forms and signing are allowed. An invisible signature keeps the certification valid; other changes would not."),
+    3: tk("This document was certified by its author: only filling in forms, signing and commenting are allowed. An invisible signature keeps the certification valid; other changes would not.")
   }, tk("This document was certified by its author. Changes to it may make that certification invalid.")),
-  SIGN_CERTIFIED_VISIBLE: fixed(tk("This document is certified, and a new visible signature was added to it. Strict programs may treat that as a change the certification does not allow. To be safe, sign invisibly or use a signature field the document already has.")),
+  SIGN_CERTIFIED_VISIBLE: fixed(tk("This document is certified, and a new visible signature was added to it. Strict programs may treat that as a change the certification does not allow. To be safe, sign invisibly.")),
   SIGN_XFA: fixed(tk("This document contains a dynamic form (XFA). Programs that show such forms may not display the signature.")),
   SIGN_FIELD_NOT_VISIBLE: fixed(tk("The signature field {fieldName} is hidden or has no size, so the signature is not visible on the page.")),
   SIGN_FIELD_NOT_ON_A_PAGE: fixed(tk("The signature field {fieldName} is not placed on any page, so the signature is not visible.")),
   SIGN_FIELD_LOCK: fixed(tk("Signing the field {fieldName} locks other form fields of this document, as its author specified.")),
 
   // ---- engine/sign: findings of the signature inspection
-  SIGN_BYTE_RANGE_SHAPE: fixed(tk("The signature does not say correctly which part of the file it covers, so it cannot be checked.")),
-  SIGN_NO_CONTENTS: fixed(tk("The signature field contains no signature data.")),
-  SIGN_BYTE_RANGE_OUT_OF_FILE: fixed(tk("The signature claims to cover data beyond the end of the file. The file is damaged or was cut off.")),
-  SIGN_BYTE_RANGE_NOT_FROM_START: fixed(tk("The signature does not cover the file from its beginning, so content before the signed part could have been changed.")),
-  SIGN_BYTE_RANGE_GAP_MISMATCH: fixed(tk("The part of the file that the signature leaves out is not exactly the signature itself, so unsigned content could be hidden there.")),
-  SIGN_COVERAGE_NOT_A_REVISION: fixed(tk("The signed part of the file does not end where a saved version of the document ends, so what the signature covers cannot be shown reliably.")),
-  SIGN_CHANGED_AFTER_SIGNING: fixed(tk("The document was changed after this signature was made (later versions: {laterRevisions}). The signature is valid only for the earlier version.")),
-  SIGN_LATER_REVISIONS: fixed(tk("Something was added to the file after this signature, for example another signature (later versions: {laterRevisions}). The signed version itself is unchanged.")),
+  // (the failure sentences have a form of their own on the card of a document timestamp: check round 4-2)
+  SIGN_BYTE_RANGE_SHAPE: orOfTimestamp(
+    fixed(tk("The signature does not say correctly which part of the file it covers, so it cannot be checked.")),
+    fixed(tk("The timestamp does not say correctly which part of the file it covers, so it cannot be checked."))
+  ),
+  SIGN_NO_CONTENTS: orOfTimestamp(fixed(tk("The signature field contains no signature data.")), fixed(tk("The field of this timestamp contains no timestamp data."))),
+  SIGN_BYTE_RANGE_OUT_OF_FILE: orOfTimestamp(
+    fixed(tk("The signature claims to cover data beyond the end of the file. The file is damaged or was cut off.")),
+    fixed(tk("The timestamp claims to cover data beyond the end of the file. The file is damaged or was cut off."))
+  ),
+  SIGN_BYTE_RANGE_NOT_FROM_START: orOfTimestamp(
+    fixed(tk("The signature does not cover the file from its beginning, so content before the signed part could have been changed.")),
+    fixed(tk("The timestamp does not cover the file from its beginning, so content before the stamped part could have been changed."))
+  ),
+  SIGN_BYTE_RANGE_GAP_MISMATCH: orOfTimestamp(
+    fixed(tk("The part of the file that the signature leaves out is not exactly the signature itself, so unsigned content could be hidden there.")),
+    fixed(tk("The part of the file that the timestamp leaves out is not exactly the timestamp itself, so content it does not cover could be hidden there."))
+  ),
+  SIGN_COVERAGE_NOT_A_REVISION: orOfTimestamp(
+    fixed(tk("The signed part of the file does not end where a saved version of the document ends, so what the signature covers cannot be shown reliably.")),
+    fixed(tk("The stamped part of the file does not end where a saved version of the document ends, so what the timestamp covers cannot be shown reliably."))
+  ),
+  SIGN_CHANGED_AFTER_SIGNING: orOfTimestamp(
+    fixed(tk("The document was changed after this signature was made (later versions: {laterRevisions}). The signature is valid only for the earlier version.")),
+    fixed(tk("The document was changed after this timestamp was made (later versions: {laterRevisions}). The timestamp is valid only for the earlier version."))
+  ),
+  SIGN_LATER_REVISIONS: orOfTimestamp(
+    fixed(tk("Something was added to the file after this signature, for example another signature (later versions: {laterRevisions}). The signed version itself is unchanged.")),
+    fixed(tk("Something was added to the file after this timestamp, for example a signature (later versions: {laterRevisions}). The stamped version itself is unchanged."))
+  ),
   SIGN_UNSIGNED_PLACEHOLDER: fixed(tk("This signature field was prepared but never signed: it holds no signature.")),
-  SIGN_CONTENTS_NOT_HEX: fixed(tk("The signature data is damaged: it contains characters that do not belong there. The signature cannot be checked.")),
-  SIGN_CONTENTS_NOT_PLAIN_HEX: fixed(tk("The signature data is stored in an unusual way. It could be read, but strict programs may reject it.")),
-  SIGN_CONTENTS_UNREADABLE: fixed(tk("The signature data cannot be read, so the signature cannot be checked.")),
-  SIGN_CONTENTS_TRAILING_DATA: fixed(tk("Extra data follows the signature inside the space kept for it. The signature could be read, but this is unusual.")),
+  SIGN_CONTENTS_NOT_HEX: orOfTimestamp(
+    fixed(tk("The signature data is damaged: it contains characters that do not belong there. The signature cannot be checked.")),
+    fixed(tk("The timestamp data is damaged: it contains characters that do not belong there. The timestamp cannot be checked."))
+  ),
+  SIGN_CONTENTS_NOT_PLAIN_HEX: orOfTimestamp(
+    fixed(tk("The signature data is stored in an unusual way. It could be read, but strict programs may reject it.")),
+    fixed(tk("The timestamp data is stored in an unusual way. It could be read, but strict programs may reject it."))
+  ),
+  SIGN_CONTENTS_UNREADABLE: orOfTimestamp(
+    fixed(tk("The signature data cannot be read, so the signature cannot be checked.")),
+    fixed(tk("The timestamp data cannot be read, so the timestamp cannot be checked."))
+  ),
+  SIGN_CONTENTS_TRAILING_DATA: orOfTimestamp(
+    fixed(tk("Extra data follows the signature inside the space kept for it. The signature could be read, but this is unusual.")),
+    fixed(tk("Extra data follows the timestamp inside the space kept for it. The timestamp could be read, but this is unusual."))
+  ),
   SIGN_LEGACY_SUBFILTER: fixed(tk("This signature uses an outdated format that relies on methods no longer considered safe.")),
   SIGN_UNKNOWN_SUBFILTER: fixed(tk("This signature uses a format the editor does not know. It was read as a standard signature, so the result may be incomplete.")),
   SIGN_CMS_UNREADABLE: fixed(tk("The signature data is damaged or is not a standard signature. It cannot be checked.")),
@@ -533,9 +607,16 @@ const ENTRIES = {
   SIGN_SIGNING_CERTIFICATE_MISMATCH: fixed(tk("The signature says it was made with another certificate than the one it contains. The signer shown may not be the real signer.")),
   SIGN_PADES_NO_SIGNING_CERTIFICATE: fixed(tk("This signature does not protect the certificate of its signer the way the standard requires. Strict programs may reject it.")),
   SIGN_WEAK_DIGEST: fixed(tk("This signature uses an outdated checksum method ({algorithm}) that is no longer considered safe.")),
-  SIGN_DOCUMENT_MODIFIED: fixed(tk("The document was changed after it was signed: its content no longer matches the signature.")),
-  SIGN_SIGNATURE_INVALID: fixed(tk("The signature does not match the certificate of its signer. It was not made with that certificate, or it was damaged.")),
-  SIGN_CANNOT_VERIFY: {
+  SIGN_DOCUMENT_MODIFIED: orOfTimestamp(
+    fixed(tk("The document was changed after it was signed: its content no longer matches the signature.")),
+    // (for a document timestamp the two causes cannot be told apart: one sentence names both; regression pass 4)
+    fixed(tk("The timestamp does not match the document as it is: the document was changed after it was stamped, or the timestamp was made for other data."))
+  ),
+  SIGN_SIGNATURE_INVALID: orOfTimestamp(
+    fixed(tk("The signature does not match the certificate of its signer. It was not made with that certificate, or it was damaged.")),
+    fixed(tk("The timestamp does not match the certificate of its timestamp service. It was not made with that certificate, or it was damaged."))
+  ),
+  SIGN_CANNOT_VERIFY: orOfTimestamp({
     all: [
       tk("This signature uses a method the browser cannot check ({name}), so it could not be verified here. That says nothing against the signature: check it in another program."),
       tk("This signature uses a method the browser cannot check, so it could not be verified here. That says nothing against the signature: check it in another program.")
@@ -543,42 +624,186 @@ const ENTRIES = {
     pick(params) {
       return typeof params.name === "string" && params.name ? this.all[0] : this.all[1];
     }
-  },
-  SIGN_NO_SIGNING_TIME: fixed(tk("The signature does not say when it was made.")),
+  }, {
+    all: [
+      tk("This timestamp uses a method the browser cannot check ({name}), so it could not be verified here. That says nothing against the timestamp: check it in another program."),
+      tk("This timestamp uses a method the browser cannot check, so it could not be verified here. That says nothing against the timestamp: check it in another program.")
+    ],
+    pick(params) {
+      return typeof params.name === "string" && params.name ? this.all[0] : this.all[1];
+    }
+  }),
+  SIGN_NO_SIGNING_TIME: orOfTimestamp(fixed(tk("The signature does not say when it was made.")), fixed(tk("The timestamp does not say when it was made."))),
   SIGN_TIME_MISMATCH: fixed(
     tk("The signing time stated by the signer ({claimed}) differs from the time of the timestamp in the signature ({timestamp}). The timestamp service was not verified here, so neither time is proven."),
     (params) => ({ claimed: moment(params.claimed), timestamp: moment(params.timestamp) })
   ),
-  SIGN_SIGNER_CERTIFICATE_ALTERED: fixed(tk("The certificate of the signer was altered: its own signature does not verify. The name of the signer cannot be relied on.")),
+  SIGN_SIGNER_CERTIFICATE_ALTERED: orOfTimestamp(
+    fixed(tk("The certificate of the signer was altered: its own signature does not verify. The name of the signer cannot be relied on.")),
+    fixed(tk("The certificate of the timestamp service was altered: it no longer matches what its issuer certified. The name of the service cannot be relied on."))
+  ),
   SIGN_SIGNER_NAME_UNPROTECTED: fixed(tk("Nothing in this signature protects the certificate that names the signer: the name shown is only a claim.")),
-  SIGN_CHAIN_BROKEN: fixed(tk("One of the issuer certificates that come with the signature does not verify, so the chain to the issuing authority is broken.")),
+  SIGN_CHAIN_BROKEN: orOfTimestamp(
+    fixed(tk("One of the issuer certificates that come with the signature does not verify, so the chain to the issuing authority is broken.")),
+    fixed(tk("One of the issuer certificates that come with the timestamp does not verify, so the chain to the issuing authority is broken."))
+  ),
   SIGN_ENCRYPTED_STRINGS: fixed(tk("The reason, name and date of this signature are encrypted together with the document. Enter the password of the document to read them.")),
-  SIGN_NOT_REFERENCED: fixed(tk("This signature is still in the file, but the current version of the document no longer refers to it: it was removed or replaced.")),
-  SIGN_DOCMDP_VIOLATION: fixed(tk("This signature locked the document against every change, but another signature was added later. That breaks the lock.")),
-  SIGN_INSPECTION_FAILED: fixed(tk("This signature could not be examined here. That says nothing against the signature: check it in another program.")),
-  CERT_EXPIRED_AT_SIGNING: fixed(tk("The certificate of the signer had already expired on {notAfter}, before the document was signed."), (params) => ({ notAfter: day(params.notAfter) })),
-  CERT_NOT_YET_VALID_AT_SIGNING: fixed(tk("The certificate of the signer was not valid yet when the document was signed (valid from {notBefore})."), (params) => ({ notBefore: day(params.notBefore) })),
-  CERT_EXPIRED_SINCE: byValue("timeProven", {
-    true: tk("The certificate of the signer expired on {notAfter}. A timestamp in the signature says that it was made before that date, but the timestamp service was not verified here, so that time is not proven.")
-  }, tk("The certificate of the signer expired on {notAfter}. The signature says it was made before that date, but no timestamp proves it."), (params) => ({ notAfter: day(params.notAfter) })),
-  SIGN_TIMESTAMP_UNREADABLE: fixed(tk("The timestamp of this signature cannot be read, so the signing time is not proven.")),
-  SIGN_TIMESTAMP_NOT_TSTINFO: fixed(tk("The timestamp of this signature is not a real timestamp, so the signing time is not proven.")),
-  SIGN_TIMESTAMP_MALFORMED: fixed(tk("The timestamp of this signature is damaged, so the signing time is not proven.")),
-  SIGN_TIMESTAMP_IMPRINT_MISMATCH: fixed(tk("The timestamp belongs to other data than this signature, so the signing time is not proven.")),
+  SIGN_NOT_REFERENCED: orOfTimestamp(
+    fixed(tk("This signature is still in the file, but the current version of the document no longer refers to it: it was removed or replaced.")),
+    fixed(tk("This timestamp is still in the file, but the current version of the document no longer refers to it: it was removed or replaced."))
+  ),
+  SIGN_DOCMDP_VIOLATION: byValue("what", {
+    signature: tk("This signature locked the document against every change, but another signature was added later. That breaks the lock."),
+    // (at every level: the entry that names the certification, /Perms /DocMDP, went; fix round 5)
+    marker: tk("This signature certified the document. The entry that says so was removed or changed afterwards, which no certification allows.")
+  }, tk("This signature locked the document against every change, but the file was changed afterwards. That breaks the lock.")),
+  SIGN_DOCMDP_VISIBLE_SIGNATURE: fixed(tk("A visible signature was added after the certification. Strict programs treat that as a change the certification does not allow.")),
+  SIGN_INSPECTION_FAILED: orOfTimestamp(
+    fixed(tk("This signature could not be examined here. That says nothing against the signature: check it in another program.")),
+    fixed(tk("This timestamp could not be examined here. That says nothing against the timestamp: check it in another program."))
+  ),
+  CERT_EXPIRED_AT_SIGNING: orOfTimestamp(
+    fixed(tk("The certificate of the signer had already expired on {notAfter}, before the document was signed."), (params) => ({ notAfter: day(params.notAfter) })),
+    fixed(tk("The certificate of the timestamp service had already expired on {notAfter}, before the timestamp was made."))
+  ),
+  CERT_NOT_YET_VALID_AT_SIGNING: orOfTimestamp(
+    fixed(tk("The certificate of the signer was not valid yet when the document was signed (valid from {notBefore})."), (params) => ({ notBefore: day(params.notBefore) })),
+    fixed(tk("The certificate of the timestamp service was not valid yet when the timestamp was made (valid from {notBefore})."))
+  ),
+  CERT_EXPIRED_SINCE: orOfTimestamp(
+    byValue("timeProven", {
+      true: tk("The certificate of the signer expired on {notAfter}. A timestamp in the signature says that it was made before that date, but the timestamp service was not verified here, so that time is not proven.")
+    }, tk("The certificate of the signer expired on {notAfter}. The signature says it was made before that date, but no timestamp proves it."), (params) => ({ notAfter: day(params.notAfter) })),
+    byValue("timeProven", {
+      true: tk("The certificate of the timestamp service expired on {notAfter}. The timestamp says that it was made before that date, but the timestamp service was not verified here, so that time is not proven.")
+    }, tk("The certificate of the timestamp service expired on {notAfter}. The timestamp could not prove that it was made before that date."))
+  ),
+  // (on the card of a document timestamp the token IS the entry: "this signature" and "signing time" do not apply)
+  SIGN_TIMESTAMP_UNREADABLE: orOfTimestamp(
+    fixed(tk("The timestamp of this signature cannot be read, so the signing time is not proven.")),
+    fixed(tk("The timestamp cannot be read, so its time is not proven."))
+  ),
+  SIGN_TIMESTAMP_NOT_TSTINFO: orOfTimestamp(
+    fixed(tk("The timestamp of this signature is not a real timestamp, so the signing time is not proven.")),
+    fixed(tk("This is not a real timestamp, so its time is not proven."))
+  ),
+  SIGN_TIMESTAMP_MALFORMED: orOfTimestamp(
+    fixed(tk("The timestamp of this signature is damaged, so the signing time is not proven.")),
+    fixed(tk("The timestamp is damaged, so its time is not proven."))
+  ),
+  SIGN_TIMESTAMP_IMPRINT_MISMATCH: orOfTimestamp(
+    fixed(tk("The timestamp belongs to other data than this signature, so the signing time is not proven.")),
+    fixed(tk("The timestamp does not match the document as it is: the document was changed after it was stamped, or the timestamp was made for other data."))
+  ),
   SIGN_TIMESTAMP_UNSUPPORTED_DIGEST: fixed(tk("The timestamp uses a checksum method the browser cannot compute ({algorithm}), so it could not be checked here.")),
-  SIGN_TIMESTAMP_NO_SIGNER: fixed(tk("The timestamp is not signed by anyone, so the signing time is not proven.")),
-  SIGN_TIMESTAMP_SIGNATURE_INVALID: fixed(tk("The signature of the timestamp service does not verify, so the signing time is not proven.")),
+  SIGN_TIMESTAMP_NO_SIGNER: orOfTimestamp(
+    fixed(tk("The timestamp is not signed by anyone, so the signing time is not proven.")),
+    fixed(tk("The timestamp was not issued by any timestamp service, so its time is not proven."))
+  ),
+  SIGN_TIMESTAMP_SIGNATURE_INVALID: orOfTimestamp(
+    fixed(tk("The signature of the timestamp service does not verify, so the signing time is not proven.")),
+    fixed(tk("The signature that the timestamp service put on the timestamp does not verify, so its time is not proven."))
+  ),
   SIGN_TSA_CERTIFICATE_USAGE: fixed(tk("The certificate of the timestamp service was not issued for making timestamps. Strict programs may reject the timestamp.")),
   SIGN_TSA_CERTIFICATE_NOT_VALID_AT_TIME: fixed(tk("The certificate of the timestamp service was not valid at the time of the timestamp. Strict programs may reject the timestamp.")),
   SIGN_TSA_CERTIFICATE_MISSING: fixed(tk("The timestamp does not contain the certificate of its service, so it could not be checked.")),
 
   // ---- engine/sign: what a later version changed (allowed)
   SIGN_CHANGE_SIGNATURE_FIELD_ADDED: fixed(tk("A signature field was added.")),
-  SIGN_CHANGE_SIGNATURE_WIDGET_ADDED: fixed(tk("A signature was placed on page {page}.")),
-  SIGN_CHANGE_SIGNATURE_FIELD_FILLED: fixed(tk("A signature field that already existed was signed.")),
-  SIGN_CHANGE_METADATA: fixed(tk("The document properties were updated.")),
+  // (the level of the earlier signature stays what it is; its card says when the later signer is not verified)
+  SIGN_CHANGE_SIGNATURE_WIDGET_ADDED: byValue("signerVerified", {
+    false: tk("A signature whose signer is not verified was placed on page {page}.")
+  }, tk("A signature was placed on page {page}.")),
+  SIGN_CHANGE_SIGNATURE_FIELD_FILLED: {
+    all: [
+      tk("A signature field that already existed on page {page} was signed."),
+      tk("A signature field that already existed was signed."),
+      tk("A signature field that already existed on page {page} was signed by a signer who is not verified."),
+      tk("A signature field that already existed was signed by a signer who is not verified.")
+    ],
+    pick(params) {
+      const paged = Number.isInteger(params.page) && params.page > 0;
+      return this.all[(params.signerVerified === false ? 2 : 0) + (paged ? 0 : 1)];
+    }
+  },
+  // (on the card of a document timestamp, "after this signature" becomes "after this timestamp": check round 4-2)
+  SIGN_CHANGE_METADATA: orOfTimestamp({
+    all: [
+      tk("The document properties were updated."),
+      tk("The document properties were changed after this signature, and no signature covers that change.")
+    ],
+    pick(params) {
+      // (what every save refreshes is explained whoever wrote it: housekeeping)
+      return params.covered === false && params.housekeeping !== true ? this.all[1] : this.all[0];
+    }
+  }, {
+    all: [
+      tk("The document properties were updated."),
+      tk("The document properties were changed after this timestamp, and no signature covers that change.")
+    ],
+    pick(params) {
+      return params.covered === false && params.housekeeping !== true ? this.all[1] : this.all[0];
+    }
+  }),
   SIGN_CHANGE_VALIDATION_DATA: fixed(tk("Information for checking signatures later was added (certificates and their revocation status).")),
-  SIGN_CHANGE_CATALOG_ENTRY: fixed(tk("A document setting that signing may update was changed.")),
+  // ---- engine/sign: what could not be compared (classification "unknown"; fix round 5, NOTES M28 and M29)
+  // (fix round 6: every answer that does not know says why; the last four reasons had no sentence of their own)
+  SIGN_CHANGE_UNDETERMINED: orOfTimestamp(byValue("reason", {
+    encrypted: tk("This file is encrypted, so the editor could not determine what was changed after this signature."),
+    unreadable: tk("A part of the signed document cannot be read by the editor, so it could not determine what was changed after this signature."),
+    "load-failed": tk("The file as it is now cannot be read by the editor, so it could not determine what was changed after this signature."),
+    "page-tree": tk("The pages of a later version of the file cannot be read by the editor, so it could not determine what was changed after this signature."),
+    "too-many-versions": tk("The file was saved more often after this signature than the editor compares one by one, so it could not determine everything that was changed."),
+    failed: tk("The editor could not finish comparing the versions of the file, so it could not determine what was changed after this signature.")
+  }, tk("The editor could not determine what was changed after this signature.")), byValue("reason", {
+    encrypted: tk("This file is encrypted, so the editor could not determine what was changed after this timestamp."),
+    unreadable: tk("A part of the stamped document cannot be read by the editor, so it could not determine what was changed after this timestamp."),
+    "load-failed": tk("The file as it is now cannot be read by the editor, so it could not determine what was changed after this timestamp."),
+    "page-tree": tk("The pages of a later version of the file cannot be read by the editor, so it could not determine what was changed after this timestamp."),
+    "too-many-versions": tk("The file was saved more often after this timestamp than the editor compares one by one, so it could not determine everything that was changed."),
+    failed: tk("The editor could not finish comparing the versions of the file, so it could not determine what was changed after this timestamp.")
+  }, tk("The editor could not determine what was changed after this timestamp."))),
+  SIGN_CHANGE_CATALOG_ENTRY: orOfTimestamp({
+    all: [
+      tk("A document setting that signing may update was changed."),
+      tk("A document setting was changed after this signature, and no signature covers that change."),
+      // (marker: true, on the card of the certification whose entry it was: never "a setting that signing may update")
+      tk("The entry that names this signature as the certification of the document was removed or changed after signing.")
+    ],
+    pick(params) {
+      if (params.marker === true) return this.all[2];
+      return String(params.covered) === "false" ? this.all[1] : this.all[0];
+    }
+  }, byValue("covered", {
+    false: tk("A document setting was changed after this timestamp, and no signature covers that change.")
+  }, tk("A document setting that signing may update was changed."))),
+  // ---- engine/sign: what a later version added that no signature explains (warnings)
+  // (a /DSS entry that was taken away is no validation data that was added: NOTES M31.1)
+  SIGN_CHANGE_VALIDATION_DATA_REMOVED: orOfTimestamp(
+    fixed(tk("Information for checking signatures was removed after this signature.")),
+    fixed(tk("Information for checking signatures was removed after this timestamp."))
+  ),
+  SIGN_CHANGE_SIGNATURE_FIELD_EMPTY: orOfTimestamp(onPage(
+    tk("An empty signature field was added on page {page} after this signature. It draws nothing itself, but no signature covers that addition."),
+    tk("An empty signature field was added after this signature. It draws nothing itself, but no signature covers that addition.")
+  ), onPage(
+    tk("An empty signature field was added on page {page} after this timestamp. It draws nothing itself, but no signature covers that addition."),
+    tk("An empty signature field was added after this timestamp. It draws nothing itself, but no signature covers that addition.")
+  )),
+  SIGN_CHANGE_SIGNATURE_UNVERIFIED: byValue("reason", {
+    unchecked: tk("A signature was added afterwards that could not be checked here, so what it added is not confirmed."),
+    "timestamp-failed": tk("A timestamp was added afterwards that does not verify, so nothing stands behind what its version changed.")
+  },tk("A signature was added afterwards that does not verify, so nobody stands behind what it added.")),
+  // (undetermined: true, on the card of an answer that is "unknown": no sentence there says that the document did
+  // not change, because that is exactly what could not be determined; fix round 6, NOTES M34.2)
+  SIGN_CHANGE_UNEXPLAINED_DATA: orOfTimestamp(
+    byValue("undetermined", {
+      true: tk("Data was appended to the file after this signature. No signature covers that data.")
+    }, tk("Data was appended to the file after this signature without changing the document. No signature covers that data.")),
+    byValue("undetermined", {
+      true: tk("Data was appended to the file after this timestamp. No signature covers that data.")
+    }, tk("Data was appended to the file after this timestamp without changing the document. No signature covers that data."))
+  ),
   // ---- engine/sign: what a later version changed (not allowed)
   SIGN_CHANGE_CATALOG_REPLACED: fixed(tk("The root of the document was replaced: everything in it may be different.")),
   SIGN_CHANGE_CATALOG_OTHER_ENTRY: fixed(tk("A setting of the whole document was changed.")),
@@ -588,21 +813,66 @@ const ENTRIES = {
   SIGN_CHANGE_PAGE_ENTRY: fixed(tk("A property of page {page} was changed (for example its size, its rotation or what it draws with).")),
   SIGN_CHANGE_ANNOTATION_REMOVED: fixed(tk("A comment, a link or a form field was removed from page {page}.")),
   SIGN_CHANGE_ANNOTATION_ADDED: fixed(tk("A comment, a link or a form field was added to page {page}.")),
+  SIGN_CHANGE_ANNOTATION_ORDER: orOfTimestamp(
+    fixed(tk("The order of the comments, links or form fields on page {page} was changed after this signature, so something else may now lie on top.")),
+    fixed(tk("The order of the comments, links or form fields on page {page} was changed after this timestamp, so something else may now lie on top."))
+  ),
   SIGN_CHANGE_FORM_ENTRY: fixed(tk("A setting of the form was changed.")),
   SIGN_CHANGE_FORM_REPLACED: fixed(tk("The form of the document was replaced.")),
   SIGN_CHANGE_FIELD_REMOVED: fixed(tk("A form field was removed.")),
   SIGN_CHANGE_FIELD_ADDED: fixed(tk("A form field was added.")),
   SIGN_CHANGE_SIGNATURE_FIELD_ALTERED: fixed(tk("A signature field that already existed was altered.")),
+  SIGN_CHANGE_SIGNATURE_FIELD_UNSIGNED: orOfTimestamp(onPage(
+    tk("A signature field that draws on page {page} was added after this signature, and no signature that verifies fills it. Nobody signed what it shows."),
+    tk("A signature field that can draw on a page was added after this signature, and no signature that verifies fills it. Nobody signed what it shows.")
+  ), onPage(
+    tk("A signature field that draws on page {page} was added after this timestamp, and no signature that verifies fills it. Nobody signed what it shows."),
+    tk("A signature field that can draw on a page was added after this timestamp, and no signature that verifies fills it. Nobody signed what it shows.")
+  )),
+  SIGN_CHANGE_SIGNATURE_FIELD_REUSED: orOfTimestamp(
+    fixed(tk("A signature field was added after this signature that points at a signature made earlier. That signature does not cover the new field or what it shows.")),
+    fixed(tk("A signature field was added after this timestamp that points at a signature made earlier. That signature does not cover the new field or what it shows."))
+  ),
+  SIGN_CHANGE_TIMESTAMP_DRAWS: orOfTimestamp(onPage(
+    tk("A timestamp that shows on page {page} was added after this signature. A timestamp says when, not who: nobody signed what it shows."),
+    tk("A timestamp that can show on a page was added after this signature. A timestamp says when, not who: nobody signed what it shows.")
+  ), onPage(
+    tk("Another timestamp that shows on page {page} was added after this one. A timestamp says when, not who: nobody signed what it shows."),
+    tk("Another timestamp that can show on a page was added after this one. A timestamp says when, not who: nobody signed what it shows.")
+  )),
   SIGN_CHANGE_OBJECT: fixed(tk("Something inside the document was changed that is neither a page nor a form field.")),
-  SIGN_CHANGE_OBJECT_REMOVED: fixed(tk("A part of the signed document was deleted afterwards: a viewer may now show something else than what was signed.")),
-  SIGN_CHANGE_DANGLING_REFERENCE: fixed(tk("The signed document pointed at a part that did not exist yet. It was supplied later, so a viewer may show something else than what was signed.")),
-  SIGN_CHANGE_XREF: byValue("reason", {
+  SIGN_CHANGE_OBJECT_REMOVED: orOfTimestamp(
+    fixed(tk("A part of the signed document was deleted afterwards: a viewer may now show something else than what was signed.")),
+    fixed(tk("A part of the stamped document was deleted afterwards: a viewer may now show something else than what was stamped."))
+  ),
+  SIGN_CHANGE_DANGLING_REFERENCE: orOfTimestamp(
+    fixed(tk("The signed document pointed at a part that did not exist yet. It was supplied later, so a viewer may show something else than what was signed.")),
+    fixed(tk("The stamped document pointed at a part that did not exist yet. It was supplied later, so a viewer may show something else than what was stamped."))
+  ),
+  SIGN_CHANGE_XREF: orOfTimestamp(byValue("reason", {
     chain: tk("The part of the file added after the signature no longer leads back to the signed version: parts of that version are lost or point elsewhere."),
     redirected: tk("A part of the signed document was pointed at other data afterwards: a viewer may show something else than what was signed."),
     ambiguous: tk("A part of the document is defined in two ways, so different programs may show different content."),
     encryption: tk("The protection settings of the document were changed after it was signed."),
     unreadable: tk("The index that was added after the signature cannot be read, so later changes could not be examined.")
-  }, tk("The internal index of the document was changed after it was signed, in a way that can alter what a viewer shows."))
+  }, tk("The internal index of the document was changed after it was signed, in a way that can alter what a viewer shows.")), byValue("reason", {
+    chain: tk("The part of the file added after the timestamp no longer leads back to the stamped version: parts of that version are lost or point elsewhere."),
+    redirected: tk("A part of the stamped document was pointed at other data afterwards: a viewer may show something else than what was stamped."),
+    ambiguous: tk("A part of the document is defined in two ways, so different programs may show different content."),
+    encryption: tk("The protection settings of the document were changed after it was stamped."),
+    unreadable: tk("The index that was added after the timestamp cannot be read, so later changes could not be examined.")
+  }, tk("The internal index of the document was changed after it was stamped, in a way that can alter what a viewer shows."))),
+
+  // ---- engine/esign (e-signing with a certificate of signing): programming errors of the flow share the generic sentence
+  ESIGN_SPEC_INVALID: fixed(GENERIC),
+  ESIGN_LABEL_MISSING: fixed(GENERIC),
+  ESIGN_LABEL_INVALID: fixed(GENERIC),
+  ESIGN_DOCUMENT_UNREADABLE: fixed(tk("The document could not be prepared for e-signing, so nothing was signed or downloaded. Download a copy with this editor, open that copy, then e-sign it.")),
+  ESIGN_FINGERPRINT_MISMATCH: fixed(tk("The document changed while it was being e-signed, so nothing was signed or downloaded. Try again.")),
+  ESIGN_LAYOUT_OVERFLOW: fixed(tk("The certificate of signing does not fit on one page. Shorten the name of the signer or the file name, then try again.")),
+  ESIGN_SELF_CHECK_FAILED: fixed(tk("The e-signed file did not pass the editor's own check, so it was not downloaded. Your document is unchanged. Try again.")),
+  ESIGN_FAILED: fixed(tk("Something went wrong while e-signing, so nothing was signed or downloaded. Your document is unchanged. Try again.")),
+  ESIGN_TEXT_SUBSTITUTED: fixed(tk("Some characters ({characters}) cannot be printed with the fonts of the editor: on the certificate of signing a replacement sign stands in their place."))
 };
 
 const STAGE_SENTENCES = {

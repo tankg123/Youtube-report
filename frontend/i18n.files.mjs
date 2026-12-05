@@ -23,6 +23,8 @@ export const BILINGUAL_FILES = [
   "src/pages/pdfEditor/pages/**/*.{js,jsx}",
   "src/pages/pdfEditor/signing/**/*.{js,jsx}",
   "src/pages/pdfEditor/viewer/**/*.jsx",
+  // the public page that checks a certificate of signing (e-sign) without an account
+  "src/pages/VerifySignaturePage.jsx",
   "src/pages/SettingsPage.jsx",
   "src/pages/SidebarSettings.jsx",
   "src/pages/OwnershipApiSettings.jsx",

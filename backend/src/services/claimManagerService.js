@@ -1016,7 +1016,7 @@ async function searchClaims({ user, body }) {
 // Third-party upload claims and detail
 // ---------------------------------------------------------------------------
 
-async function loadUploadAsset(ctx, assetId, recordError) {
+async function loadUploadAsset(ctx, assetId, recordError, contactFor) {
   let asset;
   try {
     asset = await readAssetWithOwnership(ctx, assetId);
@@ -1045,7 +1045,7 @@ async function loadUploadAsset(ctx, assetId, recordError) {
     }
     detail.contacts = await service.mapWithConcurrency([...ownerIds], READ_CONCURRENCY, async (ownerId) => {
       try {
-        return await getOwnershipContact(ctx, ownerId);
+        return await contactFor(ownerId);
       } catch (error) {
         recordError(error);
         return { owner_id: ownerId, name: "", email: null, contact_error: store.errorMessage(error) };
@@ -1057,70 +1057,107 @@ async function loadUploadAsset(ctx, assetId, recordError) {
   return detail;
 }
 
-async function getThirdPartyUploads({ user, videoId, networkIds }) {
-  const id = cleanText(videoId);
-  if (!VIDEO_ID_PATTERN.test(id)) throw badRequest("A valid video ID is required.");
-  const networks = resolveNetworks(networkIds);
-  const allowed = allowedLabelsOf(user);
-  const results = await service.mapWithConcurrency(networks, READ_CONCURRENCY, async (account) => {
+function isUploadClaim(claim) {
+  const origin = claim.origin?.source || claim.origin || "";
+  // An audio/video match identifies rights in the matched material, even on a partner-uploaded video.
+  return ["cmsUpload", "webUpload", "dropboxUpload"].includes(origin) ||
+    (claim.isPartnerUploaded === true && !/match|audioSwap/i.test(origin));
+}
+
+async function readUploadBatch(ctx, account, ids, allowed, byVideo) {
+  const matches = await claimSearchPages(ctx, {
+    videoId: ids.join(","), includeThirdPartyClaims: true, ...(allowed ? {} : { partnerUploaded: true })
+  });
+  const requested = new Set(ids);
+  const items = matches.items.filter((item) => requested.has(item.videoId));
+  let visible = requested;
+  if (allowed) {
+    // A qualifying claim on one video never grants access to another video in the same batch.
+    const own = items.filter((item) => item.thirdPartyClaim === false && item.assetId);
+    const assets = await loadAssets(ctx, account, own.map((item) => item.assetId), { fresh: true });
+    visible = new Set(own.filter((item) => assetMatchesLabels(assets.get(item.assetId), allowed)).map((item) => item.videoId));
+  }
+  const addError = (id, message) => byVideo[id].errors.push({ network_id: account.id, network_name: account.name, message });
+  for (const id of ids) {
+    if (!visible.has(id)) addError(id, "This video has no claim in your allowed labels for this CMS.");
+    if (matches.truncated) addError(id, "The CMS returned more claims than the lookup can read.");
+  }
+  const uploads = new Map();
+  for (const item of items) {
+    if (!visible.has(item.videoId)) continue;
+    if (item.thirdPartyClaim !== true || !isUploadClaim(item) || !item.assetId || !item.id) continue;
+    uploads.set(item.id, item);
+  }
+  const contacts = new Map();
+  const contactFor = (id) => {
+    if (!contacts.has(id)) contacts.set(id, getOwnershipContact(ctx, id));
+    return contacts.get(id);
+  };
+  const assetIds = [...new Set([...uploads.values()].map((item) => cleanText(item.assetId)))];
+  const details = new Map();
+  await service.mapWithConcurrency(assetIds, READ_CONCURRENCY, async (assetId) => {
     const errors = [];
-    const recordError = (error) => errors.push({
-      network_id: account.id,
-      network_name: account.name,
-      message: error.isClaimManagerError ? error.message : store.errorMessage(error)
-    });
+    const recordError = (err) => errors.push(store.errorMessage(err));
+    let asset;
     try {
-      const ctx = await contextFor(account);
-      const result = await claimSearchPages(ctx, {
-        videoId: id,
-        includeThirdPartyClaims: true,
-        ...(allowed ? {} : { partnerUploaded: true })
-      });
-      const videoClaims = result.items.filter((item) => item.videoId === id);
-      if (allowed) {
-        const ownAssetIds = [...new Set(videoClaims.filter((item) => item.thirdPartyClaim === false).map((item) => cleanText(item.assetId)).filter(Boolean))];
-        const assets = await loadAssets(ctx, account, ownAssetIds, { fresh: true });
-        if (!ownAssetIds.some((assetId) => assetMatchesLabels(assets.get(assetId), allowed))) {
-          throw forbidden("This video has no claim in your allowed labels for this CMS.");
-        }
-      }
-      if (result.truncated) recordError(new Error("The CMS returned more claims than the lookup can read."));
-      const uploads = new Map();
-      for (const item of videoClaims) {
-        const origin = typeof item.origin === "string" ? item.origin : item.origin?.source;
-        if (item.thirdPartyClaim !== true || (item.isPartnerUploaded !== true && origin !== "cmsUpload") || !item.assetId || !item.id) continue;
-        uploads.set(item.id, item);
-      }
-      const detailsByAsset = new Map();
-      const claims = await service.mapWithConcurrency([...uploads.values()], READ_CONCURRENCY, async (item) => {
-        const assetId = cleanText(item.assetId);
-        if (!detailsByAsset.has(assetId)) {
-          detailsByAsset.set(assetId, loadUploadAsset(ctx, assetId, recordError).catch((error) => {
-            recordError(error);
-            return { asset_title: "", artists: [], ownership_source: null, contacts: null };
-          }));
-        }
-        const studio = new URL(`https://studio.youtube.com/asset/${encodeURIComponent(assetId)}/ownership`);
-        studio.searchParams.set("o", account.network_code);
-        return {
-          claim_id: cleanText(item.id),
-          asset_id: assetId,
-          video_title: cleanText(item.videoTitle),
-          network_id: account.id,
-          network_name: account.name,
-          status: normalizeStatus(item.status),
-          studio_url: studioUrl(item.studioInfo),
-          ownership_url: studio.href,
-          ...await detailsByAsset.get(assetId)
-        };
-      });
-      return { claims, errors };
+      asset = await loadUploadAsset(ctx, assetId, recordError, contactFor);
     } catch (error) {
       recordError(error);
-      return { claims: [], errors };
+      asset = { asset_title: "", artists: [], ownership_source: null, contacts: null };
+    }
+    const studio = new URL(`https://studio.youtube.com/asset/${encodeURIComponent(assetId)}/ownership`);
+    studio.searchParams.set("o", account.network_code);
+    details.set(assetId, { asset, errors, url: studio.href });
+  });
+  for (const item of uploads.values()) {
+    const assetId = cleanText(item.assetId);
+    const { asset, errors, url } = details.get(assetId);
+    errors.forEach((message) => addError(item.videoId, message));
+    byVideo[item.videoId].claims.push({
+      claim_id: cleanText(item.id),
+      asset_id: assetId,
+      video_title: cleanText(item.videoTitle),
+      network_id: account.id,
+      network_name: account.name,
+      status: normalizeStatus(item.status),
+      studio_url: studioUrl(item.studioInfo),
+      ownership_url: url,
+      ...asset
+    });
+  }
+}
+
+async function getThirdPartyUploadsBatch({ user, videoIds, networkIds, signal }) {
+  if (!Array.isArray(videoIds) || !videoIds.length || videoIds.length > ID_BATCH_SIZE ||
+      !videoIds.every((id) => typeof id === "string" && VIDEO_ID_PATTERN.test(id))) {
+    throw badRequest("Supply between 1 and 50 valid video IDs.");
+  }
+  const ids = [...new Set(videoIds)];
+  const networks = resolveNetworks(networkIds);
+  const allowed = allowedLabelsOf(user);
+  const byVideo = Object.fromEntries(ids.map((id) => [id, { claims: [], errors: [] }]));
+  await service.mapWithConcurrency(networks, READ_CONCURRENCY, async (account) => {
+    let ctx;
+    for (const batch of chunk(ids, LIMITS.video_batch_size)) {
+      signal?.throwIfAborted();
+      try {
+        ctx ??= { ...await contextFor(account), signal };
+        await readUploadBatch(ctx, account, batch, allowed, byVideo);
+      } catch (error) {
+        signal?.throwIfAborted();
+        const message = error.isClaimManagerError ? error.message : store.errorMessage(error);
+        for (const id of batch) byVideo[id].errors.push({ network_id: account.id, network_name: account.name, message });
+      }
     }
   });
-  return { claims: results.flatMap((result) => result.claims), errors: results.flatMap((result) => result.errors) };
+  return byVideo;
+}
+
+async function getThirdPartyUploads({ user, videoId, networkIds, signal }) {
+  const id = cleanText(videoId);
+  if (!VIDEO_ID_PATTERN.test(id)) throw badRequest("A valid video ID is required.");
+  const byVideo = await getThirdPartyUploadsBatch({ user, videoIds: [id], networkIds, signal });
+  return byVideo[id];
 }
 
 async function getClaimDetail({ user, networkId, claimId }) {
@@ -2145,6 +2182,8 @@ module.exports = {
   extractVideoId,
   getClaimDetail,
   getThirdPartyUploads,
+  getThirdPartyUploadsBatch,
+  isUploadClaim,
   isLimitedUser,
   listClaimAccounts,
   listHistory,

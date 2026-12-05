@@ -28,12 +28,22 @@ import { outputBaseName } from "./fileNames.js";
 /** A build that ends with one of these looked at its own result and refused it: nothing exists to hand out. */
 export const VERIFICATION_CODES = Object.freeze(["REDACT_VERIFICATION_FAILED", "PIPELINE_SELF_CHECK_FAILED", "EXPORT_AUDIT_FAILED"]);
 /** The remedies the editor can apply by building again. */
-export const REMEDIES = Object.freeze(["removeCovered", "removeBookmarks", "removeProperties", "convertPages", "removeOrphanBookmarks"]);
+export const REMEDIES = Object.freeze([
+  "removeCovered", "removeBookmarks", "removeProperties", "convertPages", "removeOrphanBookmarks",
+  "removeForms", "removeAttachments", "convertAnnotationPages", "convertLinkPages", "convertKeptPages"
+]);
+/** The remedies that turn pages into pictures (options.rasterPages): each item names its pages in pageIndexes. */
+const PAGE_REMEDIES = Object.freeze(["convertPages", "convertAnnotationPages", "convertLinkPages", "convertKeptPages"]);
 /** Warnings of the export engine that say something of a REMOVED PAGE is still in the file. */
 const ORPHAN_BOOKMARKS = "EXPORT_OUTLINE_RETARGETED";
 const REMOVED_PAGE_DATA = "EXPORT_RESOURCES_NOT_PRUNED";
 /** Where removed text can be repeated (REDACT_TEXT_ELSEWHERE `where`) -> the remedy that takes that place out of the file. */
-const ELSEWHERE_REMEDY = Object.freeze({ outline: "removeBookmarks", metadata: "removeProperties" });
+const ELSEWHERE_REMEDY = Object.freeze({ outline: "removeBookmarks", metadata: "removeProperties", form: "removeForms", attachment: "removeAttachments" });
+/** ... and the places that leave the file with the annotations of their pages, when those pages become pictures. */
+const ELSEWHERE_PAGES_REMEDY = Object.freeze({ annotation: "convertAnnotationPages", link: "convertLinkPages" });
+/** What the review dialog shows of the text a place shares with the removed text (never logged or stored). */
+const MAX_SAMPLES = 3;
+const SAMPLE_LENGTH = 40;
 /** Warnings the rows of the report already tell. */
 const TOLD_BY_ROWS = Object.freeze(["PIPELINE_PAGES_RASTERIZED", "PIPELINE_PAGES_RASTERIZED_ON_REQUEST"]);
 const DOCUMENT_PROPERTIES = Object.freeze(["title", "author", "subject", "keywords"]);
@@ -43,6 +53,21 @@ const isEntry = (entry) => Boolean(entry) && typeof entry.code === "string";
 const listOf = (value) => (Array.isArray(value) ? value : []);
 const unique = (values) => [...new Set(values)];
 const ascending = (values) => unique(values).sort((first, second) => first - second);
+
+/**
+ * `target` with the property `samples` (up to MAX_SAMPLES strings of document text, SAMPLE_LENGTH characters
+ * each) that is NOT enumerable: what a place repeats of the removed text travels from the report to the review
+ * dialog without ever being part of a copy, a log or JSON of the report or of the dialog's props.
+ */
+function withSamples(target, samples) {
+  const list = unique(listOf(samples).filter((sample) => typeof sample === "string" && sample.trim()))
+    .slice(0, MAX_SAMPLES)
+    .map((sample) => {
+      const chars = [...sample.trim()];
+      return chars.length > SAMPLE_LENGTH ? `${chars.slice(0, SAMPLE_LENGTH - 1).join("")}${String.fromCharCode(0x2026)}` : chars.join("");
+    });
+  return Object.defineProperty(target, "samples", { value: Object.freeze(list), enumerable: false, configurable: true });
+}
 
 // --- before the build -------------------------------------------------------------------------------------------
 
@@ -141,22 +166,22 @@ export function describePlan(plan, purpose = "download") {
     const characters = pictureCharacters(plan.pictureText);
     pictures =
       plan.pictureText.length === 1
-        ? t("1 text box contains characters that none of the editor's fonts can write ({characters}). It will be put into the file as a picture: its text cannot be selected or searched there.", { characters })
-        : t("{count} text boxes contain characters that none of the editor's fonts can write ({characters}). They will be put into the file as pictures: their text cannot be selected or searched there.", { count: plan.pictureText.length, characters });
+        ? t("1 text box contains characters that none of the editor's fonts can write ({characters}). It will be put into the file as an image: its text cannot be selected or searched there.", { characters })
+        : t("{count} text boxes contain characters that none of the editor's fonts can write ({characters}). They will be put into the file as images: their text cannot be selected or searched there.", { count: plan.pictureText.length, characters });
   }
   let signatures = null;
   if (plan.signatures === 1) signatures = t("The existing signature is not kept in the edited copy.");
   else if (plan.signatures > 1) signatures = t("The {count} existing signatures are not kept in the edited copy.", { count: plan.signatures });
   return {
     redaction,
-    title: redaction ? texts.redact : plan.pictureText.length ? t("Text that will be exported as pictures") : texts.plain,
+    title: redaction ? texts.redact : plan.pictureText.length ? t("Text that will be exported as images") : texts.plain,
     confirmLabel: redaction ? texts.confirmRedact : texts.confirm,
     warning: !redaction
       ? null
       : purpose === "download"
         ? t("Redaction permanently removes the marked content from the downloaded file. It cannot be recovered from that file. Your original file is not changed.")
         : t("Redaction permanently removes the marked content from the file that is created. It cannot be recovered from that file. Your original file is not changed."),
-    blurNote: plan.blur ? t("A blurred area is replaced by a blurred picture of it: the content under it is removed as well.") : null,
+    blurNote: plan.blur ? t("A blurred area is replaced by a blurred image of it: the content under it is removed as well.") : null,
     facts,
     pending: redaction ? t("In the editor the marks stay pending, so you can still correct them and create the file again.") : null,
     signatures,
@@ -199,10 +224,14 @@ export function appliedStrictMarks(report) {
  *   rows: Array<{ pageIndex: number, pageNumber: number, areas: number, replacedLines: number, covered: number,
  *                 path: "precise" | "raster" | "untouched", onRequest: boolean, reasons: Array<{ code, params }> }>,
  *   covered: { count: number, pageNumbers: number[] },
- *   elsewhere: Array<{ where: string, count: number }>,
+ *   elsewhere: Array<{ where: string, count: number, pageIndexes?, pageNumbers?, convertible?, convertibleNumbers? }>,
+ *                                 the page facts only where the pipeline named pages (their annotations hold the
+ *                                 places); each row has the non-enumerable `samples` (what the places share
+ *                                 with the removed text: for the review dialog only, never logged or stored)
  *   fonts: Array<{ font: string, pageIndexes: number[], pageNumbers: number[], convertible: number[], convertibleNumbers: number[] }>,
  *   orphanBookmarks: number,      bookmarks of removed pages that are still in the file (kept for their children)
- *   removedPageData: Array<{ code, params }>,   kept pages that may still carry data of removed pages
+ *   removedPageData: Array<{ code, params, pageIndexes, pageNumbers, convertible, convertibleNumbers }>,   kept pages
+ *                                 that may still carry data of removed pages (the pages: params.pageIndexes)
  *   pictureText: number,
  *   warnings: Array<{ code, params }>
  * }}
@@ -240,13 +269,24 @@ export function summarizeReport(report, { pageNumbers = null } = {}) {
   const warnings = listOf(report?.warnings)
     .filter(isEntry)
     .map((entry) => ({ code: entry.code, params: entry.params || {} }));
+  /** Output pages that a build can still turn into pictures, with their numbers for the user. */
+  const pagesFacts = (indexes) => {
+    const pageIndexes = ascending(listOf(indexes).filter((index) => Number.isInteger(index) && index >= 0 && index < pageCount));
+    const convertible = pageIndexes.filter((index) => !refused.has(index) && !rasterized.has(index));
+    return { pageIndexes, pageNumbers: ascending(pageIndexes.map(numberOf)), convertible, convertibleNumbers: convertible.map(numberOf) };
+  };
   return {
     usedMarks: appliedStrictMarks(report),
     rows,
     covered: { count: coveredTargets.length, pageNumbers: ascending(coveredTargets.map((target) => numberOf(target.pageIndex))) },
+    // (the pages only where the pipeline named some: the annotations of those pages hold the places)
     elsewhere: listOf(redaction?.elsewhere)
       .filter((entry) => entry && Number(entry.count) > 0)
-      .map((entry) => ({ where: String(entry.where || "other"), count: Number(entry.count) })),
+      .map((entry) => {
+        const row = { where: String(entry.where || "other"), count: Number(entry.count) };
+        const pages = pagesFacts(entry.pageIndexes);
+        return withSamples(pages.pageIndexes.length ? { ...row, ...pages } : row, entry.samples);
+      }),
     fonts: listOf(redaction?.fontsNotCleaned)
       .filter((entry) => entry && Array.isArray(entry.pageIndexes))
       .map((entry) => {
@@ -260,7 +300,8 @@ export function summarizeReport(report, { pageNumbers = null } = {}) {
         };
       }),
     orphanBookmarks: warnings.filter((entry) => entry.code === ORPHAN_BOOKMARKS).reduce((sum, entry) => sum + (Number.isFinite(entry.params.items) && entry.params.items > 0 ? entry.params.items : 1), 0),
-    removedPageData: warnings.filter((entry) => entry.code === REMOVED_PAGE_DATA),
+    // (with the kept pages the export engine named: as pictures they no longer carry what they reached)
+    removedPageData: warnings.filter((entry) => entry.code === REMOVED_PAGE_DATA).map((entry) => ({ ...entry, ...pagesFacts(entry.params.pageIndexes) })),
     pictureText: listOf(report?.rasterizedTextObjectIds).length,
     warnings
   };
@@ -269,37 +310,57 @@ export function summarizeReport(report, { pageNumbers = null } = {}) {
 /**
  * Removed content that is still in the file that was just built, each with the remedy the editor can offer.
  * @param {object} summary   summarizeReport()
- * @param {{ applied?: object }} [options]   applied: the remedies that were in force for THIS build
- *        ({ removeCovered, removeBookmarks, removeProperties, convertPages: number[] }): one that did not help
- *        is not offered a second time
+ * @param {{ applied?: object, rasterAvailable?: boolean }} [options]   applied: the remedies that were in force
+ *        for THIS build ({ removeCovered, removeBookmarks, removeProperties, convertPages: number[] }): one that
+ *        did not help is not offered a second time. rasterAvailable false: pages cannot become pictures in this
+ *        visit (the pdf.js runtime folder is not reachable), so the remedies that need it are not offered.
  * @returns {{ needed: boolean, items: Array<{ id: string, kind: "covered" | "elsewhere" | "font" | "bookmarks" | "removedPages",
  *             remedy: string | null, count: number, where?: string, font?: string, pageNumbers?: number[],
  *             pageIndexes?: number[], convertNumbers?: number[], warning?: { code, params } }> }}
- *          (font: pageIndexes / convertNumbers = the pages a build can convert; removedPages: warning = what the
- *          export engine reported, for the sentence of messages.js)
+ *          (font, and elsewhere in comments or link addresses, and removedPages: pageIndexes / convertNumbers =
+ *          the pages a build can convert; removedPages: warning = what the export engine reported, for the
+ *          sentence of messages.js; elsewhere: the non-enumerable `samples` of the summary row)
  */
-export function reviewFindings(summary, { applied = {} } = {}) {
+export function reviewFindings(summary, { applied = {}, rasterAvailable = true } = {}) {
   const items = [];
+  const tried = new Set(listOf(applied.convertPages));
+  /** The pages of a summary entry a further build may still convert ({ convertible, convertibleNumbers }). */
+  const untried = (entry) => {
+    const convertible = listOf(entry.convertible);
+    return { pageIndexes: convertible.filter((index) => !tried.has(index)), convertNumbers: listOf(entry.convertibleNumbers).filter((number, position) => !tried.has(convertible[position])) };
+  };
   if (summary.covered.count > 0) {
-    items.push({ id: "covered", kind: "covered", remedy: applied.removeCovered ? null : "removeCovered", count: summary.covered.count, pageNumbers: summary.covered.pageNumbers });
+    // (a line that could not be erased is removed "like a redaction" by turning its page into a picture)
+    items.push({ id: "covered", kind: "covered", remedy: applied.removeCovered || !rasterAvailable ? null : "removeCovered", count: summary.covered.count, pageNumbers: summary.covered.pageNumbers });
   }
   for (const entry of summary.elsewhere) {
-    const remedy = ELSEWHERE_REMEDY[entry.where] || null;
-    items.push({ id: `elsewhere-${entry.where}`, kind: "elsewhere", where: entry.where, remedy: remedy && !applied[remedy] ? remedy : null, count: entry.count });
+    const item = { id: `elsewhere-${entry.where}`, kind: "elsewhere", where: entry.where, remedy: null, count: entry.count };
+    const remedy = ELSEWHERE_REMEDY[entry.where];
+    if (remedy) item.remedy = applied[remedy] ? null : remedy;
+    else if (ELSEWHERE_PAGES_REMEDY[entry.where]) {
+      // comments and link addresses go with the annotations of their pages when those become pictures
+      const pages = untried(entry);
+      Object.assign(item, pages, { remedy: pages.pageIndexes.length && rasterAvailable ? ELSEWHERE_PAGES_REMEDY[entry.where] : null });
+    }
+    items.push(withSamples(item, entry.samples));
   }
-  const tried = new Set(listOf(applied.convertPages));
   for (const entry of summary.fonts) {
-    const pageIndexes = entry.convertible.filter((index) => !tried.has(index));
-    const convertNumbers = entry.convertibleNumbers.filter((number, position) => !tried.has(entry.convertible[position]));
-    items.push({ id: `font-${entry.font}`, kind: "font", font: entry.font, remedy: pageIndexes.length ? "convertPages" : null, count: entry.pageIndexes.length, pageNumbers: entry.pageNumbers, pageIndexes, convertNumbers });
+    const { pageIndexes, convertNumbers } = untried(entry);
+    items.push({ id: `font-${entry.font}`, kind: "font", font: entry.font, remedy: pageIndexes.length && rasterAvailable ? "convertPages" : null, count: entry.pageIndexes.length, pageNumbers: entry.pageNumbers, pageIndexes, convertNumbers });
   }
   // what is left of pages the user REMOVED: the titles of their bookmarks (the engine keeps such a bookmark when
-  // bookmarks of kept pages hang under it), and data that may still travel with kept pages
+  // bookmarks of kept pages hang under it), and data that may still travel with kept pages (a kept page that
+  // becomes a picture no longer reaches it)
   if (summary.orphanBookmarks > 0) {
     items.push({ id: "bookmarks", kind: "bookmarks", remedy: applied.removeOrphanBookmarks || applied.removeBookmarks ? null : "removeOrphanBookmarks", count: summary.orphanBookmarks });
   }
-  listOf(summary.removedPageData).forEach((warning, index) => {
-    items.push({ id: `removed-pages-${index}`, kind: "removedPages", remedy: null, count: Number.isFinite(warning.params?.pages) ? warning.params.pages : 0, warning });
+  listOf(summary.removedPageData).forEach((entry, index) => {
+    const { code, params } = entry;
+    const pages = untried(entry);
+    items.push({
+      id: `removed-pages-${index}`, kind: "removedPages", remedy: pages.pageIndexes.length && rasterAvailable ? "convertKeptPages" : null,
+      count: Number.isFinite(params?.pages) ? params.pages : 0, warning: { code, params }, ...pages
+    });
   });
   return { needed: items.length > 0, items };
 }
@@ -326,14 +387,24 @@ export function applyRemedies(chosen, findings, { info, pipeline = {}, applied =
     next.info = {};
     next.applied.removeProperties = true;
   }
-  if (wanted.has("convertPages")) {
-    const pages = findings.items.filter((item) => item.remedy === "convertPages").flatMap((item) => item.pageIndexes);
+  // every remedy that turns pages into pictures: its items name the pages (one list of tried pages for all)
+  const pages = findings.items.filter((item) => wanted.has(item.remedy) && PAGE_REMEDIES.includes(item.remedy)).flatMap((item) => listOf(item.pageIndexes));
+  if (pages.length) {
     next.pipeline.rasterPages = ascending([...listOf(pipeline.rasterPages), ...pages]);
     next.applied.convertPages = ascending([...listOf(applied.convertPages), ...pages]);
   }
   if (wanted.has("removeOrphanBookmarks")) {
     next.pipeline.dropOrphanBookmarks = true;
     next.applied.removeOrphanBookmarks = true;
+  }
+  // form fields and attached files are left out by the export engine (the fields with what is filled in them)
+  if (wanted.has("removeForms")) {
+    next.pipeline.keepForms = false;
+    next.applied.removeForms = true;
+  }
+  if (wanted.has("removeAttachments")) {
+    next.pipeline.keepAttachments = false;
+    next.applied.removeAttachments = true;
   }
   return next;
 }
@@ -345,19 +416,54 @@ export function appliedFromOptions({ info, pipeline = {} } = {}) {
     removeBookmarks: pipeline.keepOutline === false,
     removeProperties: stripsProperties(info),
     convertPages: listOf(pipeline.rasterPages).slice(),
-    removeOrphanBookmarks: pipeline.dropOrphanBookmarks === true
+    removeOrphanBookmarks: pipeline.dropOrphanBookmarks === true,
+    removeForms: pipeline.keepForms === false,
+    // (attached files are left out unless the caller keeps them: engine/pipeline keepAttachments, default false)
+    removeAttachments: pipeline.keepAttachments !== true
   };
 }
 
 const pageList = (numbers) => numbers.join(", ");
+const QUOTE_OPEN = String.fromCharCode(0x201c);
+const QUOTE_CLOSE = String.fromCharCode(0x201d);
+
+/** Where a copy of redacted text was found, in the words of the review: one sentence per kind of place. */
+const ELSEWHERE_TEXTS = {
+  outline: (count) => t("Text you redacted also appears in the bookmarks of the document (places: {count}).", { count }),
+  metadata: (count) => t("Text you redacted also appears in the document properties, such as the title or the author (places: {count}).", { count }),
+  form: (count) => t("Text you redacted also appears in form fields: in their names, hints or values (places: {count}).", { count }),
+  annotation: (count) => t("Text you redacted also appears in comments or notes of the document (places: {count}).", { count }),
+  link: (count) => t("Text you redacted also appears in the addresses of links (places: {count}).", { count }),
+  attachment: (count) => t("Text you redacted also appears in attached files or in their names (places: {count}).", { count }),
+  structure: (count) => t("Text you redacted also appears in the accessibility tags of the document (places: {count}).", { count }),
+  other: (count) => t("Text you redacted also appears in other hidden parts of the file, such as scripts or the names of places in the document (places: {count}).", { count })
+};
+
+/** A copy of redacted text elsewhere: the place, what the editor can do about it, and what was found there. */
+function describeElsewhere(item) {
+  const place = (ELSEWHERE_TEXTS[item.where] || ELSEWHERE_TEXTS.other)(item.count);
+  let choice = null;
+  if (item.remedy === "removeBookmarks") choice = t("Leave the bookmarks out of the file");
+  else if (item.remedy === "removeProperties") choice = t("Leave the document properties out of the file");
+  else if (item.remedy === "removeForms") choice = t("Leave the form fields out of the file (the fields and what is filled in them disappear from the pages)");
+  else if (item.remedy === "removeAttachments") choice = t("Leave the attached files out of the file");
+  else if (item.remedy) choice = t("Convert these pages to images: {pages}", { pages: pageList(listOf(item.convertNumbers)) });
+  // without a remedy the sentence says so: the advice is always one the user can follow
+  const text = item.remedy ? place : `${place} ${t("The editor cannot remove it there. Remove it with another PDF program before you share the file.")}`;
+  const samples = listOf(item.samples);
+  const found = samples.length ? t("Found there: {pieces}", { pieces: samples.map((sample) => `${QUOTE_OPEN}${sample}${QUOTE_CLOSE}`).join(", ") }) : null;
+  return { id: item.id, remedy: item.remedy, text, choice, found };
+}
 
 /**
  * The sentences of the question "removed content is still in this file" (ui/dialogs/ExportReviewDialog.jsx).
  * @param {object} findings   reviewFindings()
  * @param {string} purpose
  * @param {(warning: { code, params }) => string} describeWarning   messages.describeWarning
- * @returns {{ title: string, lead: string, items: Array<{ id, text: string, remedy: string | null, choice: string | null }>,
+ * @returns {{ title: string, lead: string, items: Array<{ id, text: string, remedy: string | null, choice: string | null, found?: string | null }>,
  *             deliverLabel: string, applyLabel: string, note: string }}
+ *          found (copies of redacted text elsewhere): what was found there, up to three pieces of the document's
+ *          own text, so that the user can judge the place. Shown in the dialog only: never logged or stored.
  */
 export function describeReview(findings, purpose, describeWarning) {
   const items = findings.items.map((item) => {
@@ -391,19 +497,16 @@ export function describeReview(findings, purpose, describeWarning) {
         choice: item.remedy ? t("Remove these bookmarks (the bookmarks under them move up one level)") : null
       };
     }
-    if (item.kind === "removedPages") return { id: item.id, remedy: null, text: describeWarning(item.warning), choice: null };
-    if (item.where === "outline") {
-      return { id: item.id, remedy: item.remedy, text: t("Text you redacted also appears in the bookmarks of the document (places: {count}).", { count: item.count }), choice: item.remedy ? t("Leave the bookmarks out of the file") : null };
+    if (item.kind === "removedPages") {
+      // (the kept pages that reach data of removed pages: as images they reach nothing of the source any more)
+      return { id: item.id, remedy: item.remedy, text: describeWarning(item.warning), choice: item.remedy ? t("Convert these pages to images: {pages}", { pages: pageList(item.convertNumbers) }) : null };
     }
-    if (item.where === "metadata") {
-      return { id: item.id, remedy: item.remedy, text: t("Text you redacted also appears in the document properties, such as the title or the author (places: {count}).", { count: item.count }), choice: item.remedy ? t("Leave the document properties out of the file") : null };
-    }
-    return { id: item.id, remedy: null, text: describeWarning({ code: "REDACT_TEXT_ELSEWHERE", params: { where: item.where, count: item.count } }), choice: null };
+    return describeElsewhere(item);
   });
   const offers = items.some((item) => item.remedy);
   return {
     title: t("Removed content is still in the file"),
-    lead: t("The file was created, but it has not been handed out yet. Something you removed can still be found in it:"),
+    lead: t("The file was created, but it has not been downloaded yet. Something you removed can still be found in it:"),
     items,
     note: offers ? t("Choose what the editor should do about it. The file is then created again.") : t("The editor cannot remove this for you. Cancel to change the document first, or continue if this is acceptable."),
     deliverLabel: purposeTexts(purpose).asItIs,
@@ -460,7 +563,7 @@ export function describeReport(summary, { purpose = "download", fileName = null,
   if (summary.pictureText > 0) {
     notes.push({
       code: "TEXT_RASTERIZED",
-      text: summary.pictureText === 1 ? t("1 text box was put into the file as a picture: its text cannot be selected or searched there.") : t("{count} text boxes were put into the file as pictures: their text cannot be selected or searched there.", { count: summary.pictureText })
+      text: summary.pictureText === 1 ? t("1 text box was put into the file as an image: its text cannot be selected or searched there.") : t("{count} text boxes were put into the file as images: their text cannot be selected or searched there.", { count: summary.pictureText })
     });
   }
   return { redacted, headline, rows, notes, review: t("Check the result before you share the file.") };
@@ -477,17 +580,21 @@ export function reportIsWorthShowing(summary) {
  * What the failure dialog says besides the sentence of messages.js.
  * @param {string} code      the code of the PdfEditorError (or "" for something unexpected)
  * @param {{ purpose?: string, hadMarks?: boolean, redactPath?: string }} facts
- * @returns {{ verification: boolean, nothing: string, explanation: string | null, canConvert: boolean }}
+ * @returns {{ verification: boolean, nothing: string, explanation: string | null, canConvert: boolean, canRetry: boolean }}
  *          canConvert: building again with every marked page as a picture is worth offering
+ *          canRetry: building again as it is can succeed (not after PIPELINE_RASTER_UNAVAILABLE: the pdf.js folder
+ *          is checked once per visit, so the same build would be refused again)
  */
-export function describeFailure(code, { purpose = "download", hadMarks = false, redactPath = "hybrid" } = {}) {
+export function describeFailure(code, { purpose = "download", hadMarks = false, redactPath = "hybrid", rasterAvailable = true } = {}) {
   const verification = VERIFICATION_CODES.includes(code);
   const nothing = purpose === "download" ? t("No file was created: nothing was downloaded.") : purpose === "print" ? t("No file was created: nothing was printed.") : t("No file was created.");
   return {
     verification,
     nothing,
-    explanation: verification ? t("The editor checks every file before it hands it out. This file did not pass the check, so it was discarded.") : null,
-    canConvert: hadMarks && redactPath !== "raster" && ["REDACT_VERIFICATION_FAILED", "PIPELINE_SELF_CHECK_FAILED"].includes(code)
+    explanation: verification ? t("The editor checks every file before it lets you download it. This file did not pass the check, so it was discarded.") : null,
+    // (not when pages cannot become pictures in this visit: that build would only be refused)
+    canConvert: rasterAvailable && hadMarks && redactPath !== "raster" && ["REDACT_VERIFICATION_FAILED", "PIPELINE_SELF_CHECK_FAILED"].includes(code),
+    canRetry: code !== "PIPELINE_RASTER_UNAVAILABLE"
   };
 }
 

@@ -542,6 +542,16 @@
   line-height: 18px;
 }
 
+/* on a tinted row the grey number would fall below 4.5:1: under the pointer it darkens, on the current entry it
+   takes the colour of its title */
+.pdfx-root .pdfx-outline-row:hover .pdfx-outline-page {
+  color: var(--pdfx-text-2);
+}
+
+.pdfx-root .pdfx-outline-row[data-current="true"] .pdfx-outline-page {
+  color: inherit;
+}
+
 /* ---- the forms of the dialogs ---------------------------------------------------------------------------------------- */
 
 .pdfx-root .pdfx-pform {
@@ -676,7 +686,7 @@
 }
 
 .pdfx-root .pdfx-pform-check[data-disabled="true"] {
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 

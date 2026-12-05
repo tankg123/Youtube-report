@@ -10,6 +10,7 @@ import { CANCELLED, PdfEditorError } from "../src/pages/pdfEditor/engine/errors.
 import * as exportCodes from "../src/pages/pdfEditor/engine/export/codes.js";
 import * as redactCodes from "../src/pages/pdfEditor/engine/redact/codes.js";
 import * as signCodes from "../src/pages/pdfEditor/engine/sign/codes.js";
+import * as esignCodes from "../src/pages/pdfEditor/engine/esign/codes.js";
 import * as pipelineCodes from "../src/pages/pdfEditor/engine/pipeline/codes.js";
 import * as modelCodes from "../src/pages/pdfEditor/model/codes.js";
 import * as textCodes from "../src/pages/pdfEditor/text/codes.js";
@@ -19,7 +20,7 @@ import {
 } from "../src/pages/pdfEditor/messages.js";
 import { FRONTEND_ROOT, extractKeys } from "./helpers/i18nSource.mjs";
 
-const MODULES = { "engine/export": exportCodes.CODES, "engine/redact": redactCodes.CODES, "engine/sign": signCodes.CODES, "engine/pipeline": pipelineCodes.CODES, model: modelCodes.CODES, text: textCodes.CODES, viewer: viewerCodes.CODES };
+const MODULES = { "engine/export": exportCodes.CODES, "engine/redact": redactCodes.CODES, "engine/sign": signCodes.CODES, "engine/esign": esignCodes.CODES, "engine/pipeline": pipelineCodes.CODES, model: modelCodes.CODES, text: textCodes.CODES, viewer: viewerCodes.CODES };
 const STAGES = [...exportCodes.STAGES, ...redactCodes.PROGRESS_STAGES, ...pipelineCodes.STAGES];
 // Codes that the engine repairs announced before they reached a codes.js (BRIEF-UI section 1), with the
 // parameters they were announced with. Once an engine lists a code, its own list is what counts.
@@ -87,7 +88,7 @@ test("every code of every codes.js has a sentence, and no entry is left without 
   const stale = KNOWN_CODES.filter((code) => !DECLARED.has(code));
   assert.deepEqual(stale, [], "entries of messages.js for codes that no module lists");
   // the sizes the modules had when this suite was written: a module that lost its list would pass everything above
-  const atLeast = { "engine/export": 26, "engine/redact": 23, "engine/sign": 134, "engine/pipeline": 6, model: 21, text: 9, viewer: 13 };
+  const atLeast = { "engine/export": 26, "engine/redact": 23, "engine/sign": 134, "engine/esign": 9, "engine/pipeline": 6, model: 21, text: 9, viewer: 13 };
   for (const [module, count] of Object.entries(atLeast)) assert.ok(Object.keys(MODULES[module]).length >= count, `${module}: ${Object.keys(MODULES[module]).length} codes`);
   // the announced codes are covered already
   for (const code of Object.keys(ANNOUNCED)) assert.ok(sentencesOf(code).length > 0, code);
@@ -260,7 +261,9 @@ test("the sentences that must not be softened say it plainly, in both languages"
 test("Vietnamese entries: full diacritics and the glossary of the editor", () => {
   const problems = [];
   const letters = /[À-ỹ]/;
-  const banned = [/chứng chỉ/i, /chữ ký điện tử/i, /tập tin/i, /\bfile\b/i, /xoá/i, /huỷ/i, /bôi đen/i];
+  // ("Chứng chỉ ký" is the glossary's word for the certificate of signing of E-sign, BRIEF-ESIGN 2.1: extended on
+  // purpose; "chứng chỉ" alone stays banned, the X.509 certificate is "chứng thư số")
+  const banned = [/chứng chỉ(?! ký)/i, /chữ ký điện tử/i, /tập tin/i, /\bfile\b/i, /xoá/i, /huỷ/i, /bôi đen/i];
   for (const [english, vietnamese] of Object.entries(DICTIONARY)) {
     if (!letters.test(vietnamese)) problems.push(`no Vietnamese letter in ${JSON.stringify(vietnamese)}`);
     for (const pattern of banned) if (pattern.test(vietnamese)) problems.push(`${pattern} in ${JSON.stringify(vietnamese)}`);
@@ -268,6 +271,7 @@ test("Vietnamese entries: full diacritics and the glossary of the editor", () =>
     if (/\bcertificate file\b/i.test(english) && !/tệp chứng thư số/i.test(vietnamese)) problems.push(`"certificate file" is not "tệp chứng thư số": ${JSON.stringify(vietnamese)}`);
     if (/\bthe file\b|\bthis file\b/i.test(english) && !/tệp/i.test(vietnamese)) problems.push(`"file" is not "tệp": ${JSON.stringify(vietnamese)}`);
     if (/\bredact/i.test(english) && !/che/i.test(vietnamese)) problems.push(`"redact" is not "che": ${JSON.stringify(vietnamese)}`);
+    if (/certificate of signing/i.test(english) && !/chứng chỉ ký/i.test(vietnamese)) problems.push(`"certificate of signing" is not "chứng chỉ ký": ${JSON.stringify(vietnamese)}`);
     if (vietnamese !== vietnamese.normalize("NFC")) problems.push(`not NFC: ${JSON.stringify(vietnamese)}`);
     if (/[.!?…]$/.test(english) !== /[.!?…]$/.test(vietnamese)) problems.push(`end punctuation differs: ${JSON.stringify(english)}`);
   }
@@ -362,4 +366,118 @@ test("messages.js imports no engine entry module, so the shell can load it witho
   assert.doesNotMatch(MESSAGES_SOURCE, /\bimport\s*\(/);
   const errorsSource = fs.readFileSync(path.join(FRONTEND_ROOT, "src/pages/pdfEditor/engine/errors.js"), "utf8");
   assert.doesNotMatch(errorsSource, /^\s*import\s/m, "engine/errors.js started to import something");
+});
+
+// ---- fix round 4b: a finding on the card of a document timestamp speaks of a timestamp -----------------------------
+
+test("messages: on the card of a document timestamp a finding is worded for a timestamp, in both languages (round 4b; M11.4)", async () => {
+  const { getLanguage, setLanguage } = await import("../src/i18n/index.js");
+  const { describeCode: describe } = await import("../src/pages/pdfEditor/messages.js");
+  const stamp = { kind: "document-timestamp" };
+  const cases = [
+    ["SIGN_CANNOT_VERIFY", { reason: "unsupported-curve", name: "brainpoolP256r1" }, /^This timestamp uses a method the browser cannot check \(brainpoolP256r1\), so it could not be verified here\. That says nothing against the timestamp: check it in another program\.$/, /^Dấu thời gian này dùng phương thức mà trình duyệt không kiểm tra được \(brainpoolP256r1\)/],
+    ["SIGN_CANNOT_VERIFY", { reason: "unsupported" }, /^This timestamp uses a method the browser cannot check, so it could not be verified here\./, /^Dấu thời gian này dùng phương thức/],
+    ["SIGN_NO_SIGNING_TIME", {}, /^The timestamp does not say when it was made\.$/, /^Dấu thời gian không cho biết/],
+    ["SIGN_CHANGED_AFTER_SIGNING", { bytesAfter: 10, laterRevisions: 2 }, /^The document was changed after this timestamp was made \(later versions: 2\)\. The timestamp is valid only for the earlier version\.$/, /sau khi dấu thời gian này được cấp \(số phiên bản về sau: 2\)/],
+    ["SIGN_NOT_REFERENCED", {}, /^This timestamp is still in the file, but the current version of the document no longer refers to it: it was removed or replaced\.$/, /^Dấu thời gian này vẫn còn trong tệp/]
+  ];
+  const before = getLanguage();
+  try {
+    for (const [code, params, english, vietnamese] of cases) {
+      setLanguage("en");
+      assert.match(describe(code, params, stamp), english, code);
+      assert.doesNotMatch(describe(code, params, stamp), /signature/i, code);
+      // (the card reaches this module through editor.messages, which takes no context: it says so with a parameter)
+      assert.equal(describe(code, { ...params, cardOf: "document-timestamp" }), describe(code, params, stamp), code);
+      assert.equal(describe(code, { ...params, cardOf: "signature" }), describe(code, params), code);
+      // without the context, and for a signature, the sentence of a signature
+      assert.match(describe(code, params), /signature/i, code);
+      assert.equal(describe(code, params, { kind: "signature" }), describe(code, params), code);
+      setLanguage("vi");
+      assert.match(describe(code, params, stamp), vietnamese, code);
+      assert.doesNotMatch(describe(code, params, stamp), /chữ ký/i, code);
+      assert.match(describe(code, params), /chữ ký số/i, code);
+    }
+  } finally {
+    setLanguage(before);
+  }
+});
+
+test("messages: the rare failure sentences and the 'after this signature' details have a timestamp form too, in both languages (check round 4-2)", async () => {
+  const { getLanguage, setLanguage } = await import("../src/i18n/index.js");
+  const { describeCode: describe } = await import("../src/pages/pdfEditor/messages.js");
+  const stamp = { kind: "document-timestamp" };
+  const day = "2026-01-01T00:00:00.000Z";
+  // what can stand on the card of a document timestamp when its own check fails
+  const failures = [
+    ["SIGN_BYTE_RANGE_SHAPE", {}], ["SIGN_NO_CONTENTS", {}], ["SIGN_BYTE_RANGE_OUT_OF_FILE", {}], ["SIGN_BYTE_RANGE_NOT_FROM_START", {}],
+    ["SIGN_BYTE_RANGE_GAP_MISMATCH", {}], ["SIGN_COVERAGE_NOT_A_REVISION", {}], ["SIGN_LATER_REVISIONS", { laterRevisions: 2 }],
+    ["SIGN_CONTENTS_NOT_HEX", {}], ["SIGN_CONTENTS_NOT_PLAIN_HEX", {}], ["SIGN_CONTENTS_UNREADABLE", {}], ["SIGN_CONTENTS_TRAILING_DATA", {}],
+    ["SIGN_DOCUMENT_MODIFIED", {}], ["SIGN_SIGNATURE_INVALID", {}], ["SIGN_SIGNER_CERTIFICATE_ALTERED", { selfSigned: false }], ["SIGN_CHAIN_BROKEN", {}],
+    ["SIGN_INSPECTION_FAILED", {}], ["CERT_EXPIRED_AT_SIGNING", { notAfter: day }], ["CERT_NOT_YET_VALID_AT_SIGNING", { notBefore: day }],
+    ["CERT_EXPIRED_SINCE", { notAfter: day, timeProven: true }], ["CERT_EXPIRED_SINCE", { notAfter: day, timeProven: false }],
+    ["SIGN_TIMESTAMP_UNREADABLE", {}], ["SIGN_TIMESTAMP_NOT_TSTINFO", {}], ["SIGN_TIMESTAMP_MALFORMED", {}], ["SIGN_TIMESTAMP_IMPRINT_MISMATCH", {}],
+    ["SIGN_TIMESTAMP_NO_SIGNER", {}], ["SIGN_TIMESTAMP_SIGNATURE_INVALID", {}]
+  ];
+  // what a later version did, told on the card of a document timestamp
+  const details = [
+    ["SIGN_CHANGE_METADATA", { covered: false }], ["SIGN_CHANGE_CATALOG_ENTRY", { key: "Perms", covered: false }],
+    ["SIGN_CHANGE_SIGNATURE_FIELD_EMPTY", { page: 1, object: "9 0" }], ["SIGN_CHANGE_SIGNATURE_FIELD_EMPTY", { page: null, object: "9 0" }],
+    ["SIGN_CHANGE_UNEXPLAINED_DATA", {}], ["SIGN_CHANGE_ANNOTATION_ORDER", { page: 1 }],
+    ["SIGN_CHANGE_SIGNATURE_FIELD_UNSIGNED", { page: 1 }], ["SIGN_CHANGE_SIGNATURE_FIELD_UNSIGNED", { page: null }], ["SIGN_CHANGE_SIGNATURE_FIELD_REUSED", { page: null }],
+    ["SIGN_CHANGE_TIMESTAMP_DRAWS", { page: 1 }], ["SIGN_CHANGE_TIMESTAMP_DRAWS", { page: null }],
+    ["SIGN_CHANGE_OBJECT_REMOVED", { object: "9 0" }], ["SIGN_CHANGE_DANGLING_REFERENCE", { object: "9 0" }],
+    // (fix round 5: why what was changed could not be determined, and validation data that was taken away)
+    ["SIGN_CHANGE_UNDETERMINED", { reason: "encrypted" }], ["SIGN_CHANGE_UNDETERMINED", { reason: "unreadable" }], ["SIGN_CHANGE_UNDETERMINED", { reason: "other" }],
+    ["SIGN_CHANGE_VALIDATION_DATA_REMOVED", {}],
+    // (fix round 6: every reason of an answer that does not know, and the data nobody signed as it is told there)
+    ...["load-failed", "page-tree", "too-many-versions", "failed", "not-compared"].map((reason) => ["SIGN_CHANGE_UNDETERMINED", { reason }]),
+    ["SIGN_CHANGE_UNEXPLAINED_DATA", { undetermined: true }],
+    ...["chain", "redirected", "encryption", "unreadable", "other"].map((reason) => ["SIGN_CHANGE_XREF", { reason, object: "9 0" }])
+  ];
+  // (the signature of the SERVICE on its token is a fact about the service, not a name for the timestamp)
+  const callsItASignature = /\b(this|the) signature\b(?! that the timestamp service)|\bsigner\b|\bsigning time\b|\bsigned (part|version|document)\b|\bwas signed\b|\bit was signed\b|\bafter the signature\b/i;
+  const callsItASignatureVi = /chữ ký số này|người ký|thời gian ký|phần được ký|phiên bản đã ký|tài liệu đã ký|sau khi ký|sau chữ ký số/i;
+  const before = getLanguage();
+  try {
+    for (const [code, params] of [...failures, ...details]) {
+      const where = `${code} ${JSON.stringify(params)}`;
+      setLanguage("en");
+      const ofStamp = describe(code, params, stamp);
+      assert.notEqual(ofStamp, describe(code, params), `${where}: the same sentence as on the card of a signature`);
+      assert.doesNotMatch(ofStamp, callsItASignature, `${where}: ${ofStamp}`);
+      assert.match(ofStamp, /timestamp|stamped/i, where);
+      assert.equal(describe(code, { ...params, cardOf: "document-timestamp" }), ofStamp, where);
+      assert.equal(describe(code, { ...params, cardOf: "signature" }), describe(code, params), where);
+      setLanguage("vi");
+      const vi = describe(code, params, stamp);
+      assert.notEqual(vi, ofStamp, `${where}: not translated`);
+      assert.doesNotMatch(vi, callsItASignatureVi, `${where}: ${vi}`);
+      assert.match(vi, /dấu thời gian/i, where);
+    }
+  } finally {
+    setLanguage(before);
+  }
+});
+
+test("messages (regression pass 4): on a timestamp's card a mismatch is one sentence that names both causes, in both languages", async () => {
+  const { getLanguage, setLanguage } = await import("../src/i18n/index.js");
+  const { describeCode: describe } = await import("../src/pages/pdfEditor/messages.js");
+  const stamp = { kind: "document-timestamp" };
+  const before = getLanguage();
+  try {
+    setLanguage("en");
+    const english = "The timestamp does not match the document as it is: the document was changed after it was stamped, or the timestamp was made for other data.";
+    assert.equal(describe("SIGN_TIMESTAMP_IMPRINT_MISMATCH", {}, stamp), english);
+    assert.equal(describe("SIGN_DOCUMENT_MODIFIED", {}, stamp), english);
+    // a signature keeps its sentences: its own timestamp belongs to other data, its content was changed
+    assert.match(describe("SIGN_TIMESTAMP_IMPRINT_MISMATCH", {}), /^The timestamp belongs to other data than this signature/);
+    assert.match(describe("SIGN_DOCUMENT_MODIFIED", {}), /^The document was changed after it was signed/);
+    setLanguage("vi");
+    const vietnamese = describe("SIGN_TIMESTAMP_IMPRINT_MISMATCH", {}, stamp);
+    assert.match(vietnamese, /^Dấu thời gian không khớp với tài liệu hiện tại: .* hoặc dấu thời gian được cấp cho dữ liệu khác\.$/);
+    assert.equal(describe("SIGN_DOCUMENT_MODIFIED", {}, stamp), vietnamese);
+  } finally {
+    setLanguage(before);
+  }
 });

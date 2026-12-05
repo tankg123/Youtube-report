@@ -5,7 +5,7 @@
 // what pdf.js read from the ORIGINAL page. redactPdf.js runs these checks on the very bytes it returns and
 // refuses to return them when one fails.
 //
-//   snapshotPage(page, pdfjs)                         -> { glyphs, items, text, view, rotate, userUnit }
+//   snapshotPage(page, pdfjs, { annotations, fontWait, signal }) -> { glyphs, items, text, view, rotate, userUnit }
 //   verifyPageText(before, after, rects, options)     -> { ok, failures, warnings, stats }      (checks G1 G2 G3 I1)
 //   verifyRasterPage(before, after, rects, options)   -> { ok, failures, warnings, stats }      (checks G1 G3 + layer)
 //   compareUntouchedPage(before, after, options)      -> { ok, reason }                         (a page without marks:
@@ -30,10 +30,11 @@
 //
 // PRIVACY: failures and warnings carry checks, counts and positions, never text of the document (a report
 // may be logged; what a mark removes must not travel in it).
-import { pageGlyphs } from "./pdfjsGlyphs.js";
+import { FONT_WAIT_MS, pageGlyphs } from "./pdfjsGlyphs.js";
 import { normRect, quadCoverage, glyphInTargets, GLYPH_RULE } from "./pdfAccess.js";
 
 export const VERIFY_DEFAULTS = Object.freeze({
+  fontWait: FONT_WAIT_MS, // every reading: ms to wait for a font pdf.js resolves late (then REDACT_FONT_NOT_LOADED)
   thresholds: GLYPH_RULE.verify, // G1: the removal rule with wider thresholds (core 30 %, full 40 %; the remover uses 25 % / 25 %)
   itemThreshold: 0.1, // I1 and the text layer check: share of a pdf.js text item inside the targets
   positionTolerance: 0.05, // G2: points
@@ -92,8 +93,11 @@ function itemGeometry(item, style) {
   return { quad, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], angle: (Math.atan2(b, a) * 180) / Math.PI, size: lenV };
 }
 
-/** Everything the verifier needs from one page, read with pdf.js. */
-export async function snapshotPage(page, pdfjs, { annotations = true } = {}) {
+/**
+ * Everything the verifier needs from one page, read with pdf.js (fontWait, signal: see pdfjsGlyphs.js, fonts that
+ * arrive late; an abort of `signal` ends the wait for them with CANCELLED).
+ */
+export async function snapshotPage(page, pdfjs, { annotations = true, fontWait = FONT_WAIT_MS, signal } = {}) {
   const tc = await page.getTextContent();
   const items = [];
   let text = "";
@@ -106,7 +110,7 @@ export async function snapshotPage(page, pdfjs, { annotations = true } = {}) {
     if (!geom) continue;
     items.push({ str: it.str, dir: it.dir, vertical: !!style?.vertical, transform: it.transform, width: it.width, height: it.height, fontName: it.fontName, hasEOL: !!it.hasEOL, ...geom });
   }
-  const { glyphs } = await pageGlyphs(page, pdfjs, { annotations, styles: tc.styles });
+  const { glyphs } = await pageGlyphs(page, pdfjs, { annotations, styles: tc.styles, fontWait, signal });
   return { glyphs, items, text, view: page.view.slice(), rotate: page.rotate, userUnit: page.userUnit ?? 1 };
 }
 
@@ -155,16 +159,40 @@ function countOccurrences(hay, needle) {
   return n;
 }
 
+/**
+ * True when a reader sees white space between two glyphs that follow each other in content order although no
+ * space glyph is drawn (words set apart by positioning, a new line): a gap of more than a fifth of an em along
+ * the line, a step back, or another line. Horizontal writing only.
+ */
+function gapBetween(previous, glyph) {
+  if (!previous || previous.vertical || glyph.vertical) return false;
+  const em = Math.hypot(previous.axisX[0], previous.axisX[1]);
+  if (!(em > 0)) return false;
+  const ux = previous.axisX[0] / em;
+  const uy = previous.axisX[1] / em;
+  const dx = glyph.origin[0] - (previous.origin[0] + previous.quad[2] - previous.quad[0]);
+  const dy = glyph.origin[1] - (previous.origin[1] + previous.quad[3] - previous.quad[1]);
+  const along = dx * ux + dy * uy;
+  const across = dy * ux - dx * uy;
+  return along > 0.2 * em || along < -0.5 * em || Math.abs(across) > 0.5 * em;
+}
+
 function removedRuns(before, rects, opts) {
-  // maximal runs of consecutive input glyphs (content order) that must go
+  // maximal runs of consecutive input glyphs (content order) that must go; a space where the reader sees one
+  // (the words of a run are its pieces in documentScrub.findTextElsewhere; every other use ignores white space)
   const runs = [];
   let cur = "";
+  let last = null;
   for (const g of before.glyphs) {
     if (g.inAnnotation && !opts.includeAnnotations) continue;
-    if (isIn(g, rects, opts.thresholds)) cur += g.unicode;
-    else if (cur) {
+    if (isIn(g, rects, opts.thresholds)) {
+      if (cur && gapBetween(last, g)) cur += " ";
+      cur += g.unicode;
+      last = g;
+    } else if (cur) {
       runs.push(cur);
       cur = "";
+      last = null;
     }
   }
   if (cur) runs.push(cur);

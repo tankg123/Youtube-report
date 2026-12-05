@@ -414,15 +414,19 @@ test("findTextElsewhere: where the document repeats removed text, by place, with
   });
   const doc = await load(bytes);
   const places = findTextElsewhere(doc, [secret, "short"]);
+  // (review 2: every row names the pages whose annotations hold its places: a page that becomes a picture loses them)
   assert.deepEqual(places, [
-    { where: "annotation", count: 1 }, // /Contents of the note
-    { where: "form", count: 1 }, // the tooltip of the field (its /DA and its unrelated value do not count)
-    { where: "metadata", count: 2 }, // /Author (contained in the removed text) and the XMP packet (white space ignored)
-    { where: "other", count: 1 },
-    { where: "outline", count: 1 }, // a UTF-16 hex string
-    { where: "structure", count: 2 } // /Alt of the element and /ActualText of the property list
+    { where: "annotation", count: 1, pageNumbers: [1] }, // /Contents of the note
+    { where: "form", count: 1, pageNumbers: [1] }, // the tooltip of the field (its /DA and its unrelated value do not count)
+    { where: "metadata", count: 2, pageNumbers: [] }, // /Author (contained in the removed text) and the XMP packet (white space ignored)
+    { where: "other", count: 1, pageNumbers: [] },
+    { where: "outline", count: 1, pageNumbers: [] }, // a UTF-16 hex string
+    { where: "structure", count: 2, pageNumbers: [] } // /Alt of the element and /ActualText of the property list
   ]);
   assert.ok(!JSON.stringify(places).includes("Nguyen"));
+  // what the review dialog may show of a place is not an enumerable property: no copy or JSON carries it
+  assert.ok(places.every((row) => Array.isArray(row.samples) && row.samples.length > 0 && !Object.keys(row).includes("samples")));
+  assert.deepEqual(places.find((row) => row.where === "annotation").samples, [secret]);
   assert.deepEqual(findTextElsewhere(doc, ["something else entirely"]), []);
   assert.deepEqual(findTextElsewhere(doc, ["0912"]), [], "a removed string shorter than six characters is not looked for");
   assert.deepEqual(findTextElsewhere(doc, []), []);
@@ -674,9 +678,9 @@ test("findTextElsewhere: attached files are searched where they are text, their 
   assert.equal(scrubApi.countEmbeddedFiles(doc), 3);
   assert.deepEqual(findTextElsewhere(doc, [secret]), [
     // the text of data.csv; the name of the archive in /F and /UF of its file specification and in the name tree
-    { where: "attachment", count: 4 },
-    { where: "metadata", count: 1 },
-    { where: "other", count: 1 }
+    { where: "attachment", count: 4, pageNumbers: [] },
+    { where: "metadata", count: 1, pageNumbers: [] },
+    { where: "other", count: 1, pageNumbers: [] }
   ]);
   assert.deepEqual(findTextElsewhere(doc, ["something else entirely"]), []);
   assert.equal(scrubApi.countEmbeddedFiles(await load((await makePdf([{ content: "BT /F1 12 Tf 72 700 Td (body) Tj ET" }])).bytes)), 0);

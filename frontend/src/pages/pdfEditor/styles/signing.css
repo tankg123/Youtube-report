@@ -5,6 +5,17 @@
  * What sits ON a page or shows a picture of a signature uses fixed light colours: paper never follows the theme.
  */
 
+/* Red TEXT of the signing feature (errors, "Invalid", a failed stage): --pdfx-danger (#dc2626) reads only 4.46:1 on
+   the light grey of a card (--pdfx-surface-2); #b91c1c reads 6.0:1 there and 6.5:1 on white. In the dark theme
+   the shell's own red is light enough. Icons and borders keep --pdfx-danger. */
+.pdfx-root {
+  --pdfx-sign-danger-text: #b91c1c;
+}
+
+.theme-dark .pdfx-root {
+  --pdfx-sign-danger-text: var(--pdfx-danger);
+}
+
 /* ---- the drawer ---------------------------------------------------------------------------------------------- */
 
 .pdfx-root .pdfx-side.pdfx-side-drawer[data-drawer-id="certSign"] {
@@ -13,6 +24,12 @@
 
 .pdfx-root[data-layout="narrow"] .pdfx-side.pdfx-side-drawer[data-drawer-id="certSign"] {
   width: auto;
+}
+
+/* a narrow window: while the sheet is open it takes the place of the tool strip (up to three rows of tools that
+   are not needed while signing), so that the sheet and the pages above it get that height */
+.pdfx-root[data-layout="narrow"]:has(.pdfx-sign-drawer) .pdfx-toolrow {
+  display: none;
 }
 
 /* between 900 and 1199 px the properties panel lies over the pages; the signing drawer does not: the place of
@@ -139,7 +156,7 @@
 }
 
 .pdfx-root .pdfx-sign-error {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -308,9 +325,15 @@
 .pdfx-root .pdfx-sig-saved-item button:focus-visible,
 .pdfx-root .pdfx-sig-face:focus-visible,
 .pdfx-root .pdfx-sig-tab:focus-visible,
-.pdfx-root .pdfx-sig-pad:focus-visible {
+.pdfx-root .pdfx-sig-pad:focus-visible,
+.pdfx-root .pdfx-sign-card:focus-visible {
   outline: 2px solid var(--pdfx-accent-ink);
   outline-offset: 2px;
+}
+
+/* the card takes the keyboard after a certificate was opened or created; a click leaves no ring */
+.pdfx-root .pdfx-sign-card:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .pdfx-root .pdfx-sign-check input:disabled + span {
@@ -580,7 +603,7 @@
 }
 
 .pdfx-root .pdfx-sign-stages li[data-state="failed"] {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
   font-weight: 600;
 }
 
@@ -896,7 +919,9 @@
   font-size: 12.5px;
 }
 
-.pdfx-root .pdfx-signature[data-level="invalid"] {
+/* the two levels of the danger tone: "Invalid" and "Signer's certificate not valid" */
+.pdfx-root .pdfx-signature[data-level="invalid"],
+.pdfx-root .pdfx-signature[data-level="certificate"] {
   border-color: var(--pdfx-danger);
 }
 
@@ -927,7 +952,7 @@
 }
 
 .pdfx-root .pdfx-signature-head[data-tone="danger"] {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
 }
 
 .pdfx-root .pdfx-signature-head[data-tone="neutral"] {
@@ -1013,7 +1038,7 @@
 }
 
 .pdfx-root .pdfx-signature-facts li[data-state="bad"] {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
   font-weight: 600;
 }
 
@@ -1147,7 +1172,7 @@
 }
 
 .pdfx-root .pdfx-trust-message[data-tone="bad"] {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
 }
 
 /* ---- the signature picture dialog ------------------------------------------------------------------------------- */
@@ -1238,7 +1263,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #94a3b8;
+  /* the pad is paper in both themes: 4.76:1 on white */
+  color: #64748b;
   font-size: 13px;
   pointer-events: none;
 }
@@ -1424,7 +1450,7 @@
 }
 
 .pdfx-root .pdfx-sig-error {
-  color: var(--pdfx-danger);
+  color: var(--pdfx-sign-danger-text);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -1456,4 +1482,126 @@
   .pdfx-root .pdfx-sign-flash {
     animation: none;
   }
+}
+
+/* ---- E-sign (Ký điện tử): the drawer, built like the certificate drawer (esign/EsignDrawer.jsx) ----------------- */
+
+.pdfx-root .pdfx-side.pdfx-side-drawer[data-drawer-id="esign"] {
+  width: 360px;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-side.pdfx-side-drawer[data-drawer-id="esign"] {
+  width: auto;
+}
+
+/* between 900 and 1199 px the box is placed on the pages: they stay visible next to the drawer */
+.pdfx-root[data-layout="medium"] .pdfx-side.pdfx-side-drawer[data-drawer-id="esign"] {
+  position: relative;
+  width: 340px;
+  box-shadow: none;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-side.pdfx-side-drawer[data-drawer-id="esign"]:has(.pdfx-esign-drawer[data-step="3"]) {
+  max-height: 42%;
+}
+
+/* the read-only email of the account, with its "Verified" mark */
+.pdfx-root .pdfx-esign-email {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pdfx-text-2);
+}
+
+.pdfx-root .pdfx-esign-email > svg {
+  flex: none;
+}
+
+.pdfx-root .pdfx-esign-email .pdfx-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--pdfx-surface-2);
+  color: var(--pdfx-text);
+}
+
+.pdfx-root .pdfx-esign-verified {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--pdfx-success);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* four ways to make the signature in a narrow drawer: the tabs wrap instead of running off */
+.pdfx-root .pdfx-esign-tabs {
+  flex-wrap: wrap;
+}
+
+.pdfx-root .pdfx-esign-tabs .pdfx-sig-tab {
+  padding: 0 9px;
+}
+
+.pdfx-root .pdfx-esign-panel {
+  min-height: 0;
+}
+
+.pdfx-root .pdfx-esign-saved {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pdfx-root .pdfx-esign-saved .pdfx-sig-saved-use[aria-pressed="true"] {
+  border: 2px solid var(--pdfx-accent);
+  box-shadow: 0 0 0 2px rgba(var(--ui-accent-rgb), 0.25);
+}
+
+/* the summary of step 4: label above value, long names and emails wrap */
+.pdfx-root .pdfx-esign-summary {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+}
+
+.pdfx-root .pdfx-esign-summary dt {
+  color: var(--pdfx-text-2);
+  font-size: 12px;
+}
+
+.pdfx-root .pdfx-esign-summary dd,
+.pdfx-root .pdfx-esign-wrap {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pdfx-root .pdfx-esign-consent {
+  padding: 8px 10px;
+  border: 1px solid var(--pdfx-border-strong);
+  border-radius: 6px;
+  background: var(--pdfx-surface-2);
+}
+
+/* the result */
+.pdfx-root .pdfx-esign-result-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pdfx-success);
+  font-weight: 700;
+}
+
+/* the whole ID stays visible: in a narrow drawer the copy button goes under it */
+.pdfx-root .pdfx-esign-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdfx-root .pdfx-esign-id-text {
+  flex: 1 1 15.5rem;
+  min-width: 15.5rem;
+  font-family: "Cousine", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
 }

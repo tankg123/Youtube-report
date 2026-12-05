@@ -37,6 +37,12 @@ export const CODES = Object.freeze({
    * "output-unreadable" | "not-repeatable" | "precise-only"
    */
   REDACT_VERIFICATION_FAILED: Object.freeze(["page", "check"]),
+  /**
+   * pdf.js did not finish loading a font of page `page` (1-based; 0 = not known) within env.verify.fontWait
+   * (VERIFY_DEFAULTS.fontWait, 10 s), or gave up on it: the page cannot be read completely, so nothing is built
+   * from or verified against such a reading (a busy or slow browser: the same job can pass when tried again)
+   */
+  REDACT_FONT_NOT_LOADED: Object.freeze(["page"]),
 
   // ---- why a page took the raster path or stayed untouched (report.pages[].reasons), and why an "erase"
   //      target needs a cover (report.targets[].reason)
@@ -90,15 +96,20 @@ export const CODES = Object.freeze({
   /** the font of the invisible text layer could not be loaded: rasterised pages have no text layer */
   REDACT_TEXT_LAYER_UNAVAILABLE: Object.freeze(["fontKey"]),
   /**
-   * text that a strict mark removed from a page is repeated in a part of the document no mark reaches, `count`
-   * times. where: "outline" (bookmark titles) | "metadata" (document properties, XMP) | "form" (names, tooltips
-   * and values of form fields, XFA data) | "annotation" (texts of annotations that stay) | "attachment" (an
-   * attached file that is plain text, or the name of an attached file) | "other" (any other string, a script).
-   * The engine leaves those parts alone; the caller decides (drop the bookmarks, clear the properties ...).
+   * text that a strict mark removed from a page, or a piece of it (a code, a number, a name: documentScrub.js
+   * piecesOf), is repeated in a part of the document no mark reaches, at `count` places. where: "outline"
+   * (bookmark titles) | "metadata" (document properties, XMP) | "form" (names, tooltips and values of form
+   * fields, XFA data) | "annotation" (texts of annotations that stay) | "link" (the address of a link) |
+   * "attachment" (an attached file that is plain text, or the name of an attached file) | "other" (any other
+   * string, a script). pageNumbers: the 1-based pages whose annotations hold such places (a page that becomes
+   * a picture loses its annotations), [] when none does. The engine leaves those parts alone; the caller
+   * decides (drop the bookmarks, clear the properties, leave the form out, convert the pages ...).
    * ("structure", the words of the structure tree, is a place the engine cleans itself: it is only reported
-   * should something be left there.)
+   * should something be left there.) The warning object carries the NON-enumerable property `samples`: up to
+   * three pieces of what the places share with the removed text (document text, for the review dialog only:
+   * never in params, so never in a copy, a log or JSON of the report).
    */
-  REDACT_TEXT_ELSEWHERE: Object.freeze(["where", "count"]),
+  REDACT_TEXT_ELSEWHERE: Object.freeze(["where", "count", "pageNumbers"]),
   /**
    * the document carries `count` attached files and a mark removed content. The engine does not open
    * attachments (a compressed or binary file cannot be searched for the removed text): an attachment that is
@@ -161,6 +172,15 @@ export function reason(code, values = {}) {
   const params = {};
   for (const name of names) params[name] = values[name] ?? (NUMERIC_PARAMS.has(name) ? 0 : "");
   return warning(code, params);
+}
+
+/**
+ * `entry` with the non-enumerable property `samples` (a frozen copy of the strings, at most three): document
+ * text that only the review dialog may show (REDACT_TEXT_ELSEWHERE). Returns `entry`.
+ */
+export function withSamples(entry, samples) {
+  const list = Array.isArray(samples) ? samples.filter((sample) => typeof sample === "string" && sample).slice(0, 3) : [];
+  return Object.defineProperty(entry, "samples", { value: Object.freeze(list), enumerable: false, configurable: true });
 }
 
 /** The public reason for an "unsupported" report of the remover: reason { code, message, params }. */

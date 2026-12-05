@@ -315,7 +315,7 @@ test("a kept page that cannot be read and names a picture of a removed page: the
   // content that no tokenizer understands to the end: nothing can be proven about what it uses
   const opaque = await assembleDocument(jobOf(build("q 60 0 0 60 20 40 cm /Im1 Do Q (unterminated"), [0]), OPTIONS);
   assert.ok(Buffer.from(opaque.bytes).includes(theirs.signature), "nothing was removed without proof");
-  assert.deepEqual(opaque.report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1 } }]);
+  assert.deepEqual(opaque.report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1, pageIndexes: [0], certain: true } }]);
   assert.deepEqual(opaque.report.sources.s.copy.resources, { pages: 0, forms: 0, removed: 0, unresolved: [0] });
   // the same page in a file from which nothing is removed needs no warning
   const whole = await assembleDocument(jobOf(build("q 60 0 0 60 20 40 cm /Im1 Do Q (unterminated"), [0, 1]), OPTIONS);
@@ -334,7 +334,7 @@ test("an annotation of a kept page that refers to the content of a removed page 
   // the stream travels with the annotation that names it (the engine does not delete what a kept page refers
   // to): the user must be told that text of a removed page may remain
   assert.deepEqual(await textLeaks(out, ["REMOVED-PAGE-CONTENT-P2"]), ["REMOVED-PAGE-CONTENT-P2"]);
-  assert.deepEqual(report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1 } }]);
+  assert.deepEqual(report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1, pageIndexes: [0], certain: true } }]);
   assert.equal(annotsOf(await reload(out), 0)[0].get(N("NextPage")), undefined, "a reference to the removed page itself is cut");
   // a content stream that a kept page SHOWS too is no secret of the removed page
   const shared = documentOf([4, 5], [
@@ -421,6 +421,8 @@ test("a resource dictionary the library cannot parse but a viewer reads: the pag
         const expected = pages.length === 2 ? ["EXPORT_OBJECTS_UNPARSED"] : ["EXPORT_OBJECTS_UNPARSED", "EXPORT_RESOURCES_NOT_PRUNED"];
         assert.deepEqual(codes(report), expected);
         assert.deepEqual(report.warnings[0].params, { source: "s", objects: 1 });
+        // (review 2: an unread object may be all there is, so the warning is not certain)
+        if (pages.length === 1) assert.deepEqual(report.warnings[1].params, { source: "s", pages: 1, pageIndexes: [0], certain: false });
         assert.deepEqual((await extractText(bytes)).slice(0, 1), ["PAGE ONE TEXT"]);
         // the same bytes, with references that mean the same objects in the new file
         const { scanRawObject } = await import("../src/pages/pdfEditor/engine/export/rawObjects.js");

@@ -14,7 +14,10 @@
 // Three facts are kept apart for every signature and never merged into one "verified":
 //   digestMatches    the digest of the signed byte ranges equals the message-digest attribute
 //   signatureValid   the signature over the signed attributes verifies with the signer certificate
-//   coverage         what the signed range covers: "whole-file" | "revision" (later revisions exist) | "partial"
+//   coverage         what the signed range covers: "whole-file" | "revision" (later revisions exist) | "partial".
+//                    Bytes after the signed range that are ONLY PDF white space (line ends and NUL bytes that mail
+//                    systems, upload pipelines and padding tools append) can hold nothing: they are no revision
+//                    and no change, the coverage is "whole-file" (coverage.trailingWhiteSpace keeps their count)
 // plus trust: "trusted" only against certificates the CALLER supplies, only when the signature value itself
 // verified with the signer certificate, and only when EVERY link from that certificate up to a supplied one
 // verified cryptographically and the path obeys the rules of its authorities (findTrustPath in ./x509.js).
@@ -40,15 +43,32 @@ import { asBytes, concatBytes, equalBytes } from "./bytes.js";
 import { parseSignedData, verifySignatureOverContent, verifySignerInfo, verifyTimestampToken } from "./cms.js";
 import { problem } from "./codes.js";
 import {
-  asciiBytes, decodeTextString, enclosingObject, findObjectByScan, lastIndexOfBytes, looksEncrypted, parseObject, parsePdfDate,
-  scanByteRanges, scanRevisions
+  asciiBytes, decodeTextString, enclosingObject, findObjectByScan, isPdfWhiteSpace, lastIndexOfBytes, looksEncrypted, nameTextOf, parseObject, parsePdfDate,
+  scanByteRanges, scanRevisions, scanVersionEnds
 } from "./pdfScan.js";
-import { classifyChangesAfter, READ_ONLY_LOAD_OPTIONS } from "./revisionDiff.js";
+import { encryptionEntriesOf, loadPictures, readingOf, samePictures } from "./pictures.js";
+import { classifyChangesAfter, joinChanges, READ_ONLY_LOAD_OPTIONS } from "./revisionDiff.js";
 import { digest, subtle, verifySignature } from "./sigverify.js";
 import { certificateFacts, certificatesFromPemOrDer, commonNameOf, findTrustPath, orderChain, parseCertificate, validityAt } from "./x509.js";
 
 /** More /ByteRange entries than this are not analysed (a hostile file must not keep the tab busy). */
 const MAX_BYTE_RANGES = 512;
+// A stretch that no signature covers is also looked at where every saved version in it ends, and each look parses
+// the file up to there and compares all of it. An honest file has one or two such versions per stretch; a hostile
+// one can have thousands, each a few bytes long. So the looks are limited by the WORK they ask for, not skipped:
+// at most MAX_VERSION_LOOKS per stretch, and for a whole inspection at most LOOK_FACTOR times the work of reading
+// the file once (or MIN_LOOK_WORK; a look costs one unit per object of the file and per 1024 bytes it parses).
+// The versions beyond that are compared in one piece with the end of the stretch, so that a change that is not
+// allowed is still found; what the stretch is called then is "unknown" at best (reason "too-many-versions"),
+// never valid.
+// WHERE A VERSION ENDS (fix round 6, NOTES M34.1): behind every "startxref <offset>" of the file, with or without
+// "%%EOF" (./pdfScan.js scanVersionEnds): a viewer starts reading at the last one and needs no more.
+// WHO GETS THE WORK FIRST (fix round 6): the stretches in signing order, the earliest first. What is appended
+// behind a later signature or timestamp (anybody can make one) can then only spend what the stretches before it
+// left: it never takes the looks from an earlier stretch, in which a version that broke a certification was found.
+const MAX_VERSION_LOOKS = 48;
+const LOOK_FACTOR = 4;
+const MIN_LOOK_WORK = 300000;
 const P_TRAILER = asciiBytes("trailer");
 const FORWARDED_CERTIFICATE_WARNINGS = ["CERT_KEY_USAGE_NO_SIGNING", "CERT_EKU_NOT_FOR_SIGNING", "CERT_WEAK_KEY", "CERT_WEAK_SIGNATURE_ALGORITHM"];
 
@@ -125,22 +145,50 @@ function collectRawEntries(bytes) {
 // ------------------------------------------------------------------------------------------------
 // AcroForm walk
 
-/** Loads the document with the PDF library. -> { doc, decrypted } (doc null when it cannot be parsed) */
-async function loadWithParser(bytes, password) {
-  if (typeof password === "string") {
-    // the library decrypts when it is given the password, so that names and reasons can be read
-    try {
-      const doc = await pdfLib.PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: false, parseSpeed: Infinity, password });
-      return { doc, decrypted: Boolean(doc.context.isDecrypted) };
-    } catch {
-      /* a wrong password: fall back to the structure only */
+/**
+ * Loads the document with the PDF library and works out how an encrypted file is read (./pictures.js): with the
+ * password the caller gives, or with the empty user password, which opens most protected files without a prompt.
+ * -> { pictures, reading, decrypted }
+ *    pictures   { stored, values, ... } of the whole file: as it stands in the file, and as a reader is shown it
+ *               (the same document when the file is not encrypted); null when the library cannot read the file
+ *    reading    its encryption and, when known, the key (for the pictures of the parts signatures cover)
+ *    decrypted  the key is known: names, reasons and dates can be read, and values are compared as values
+ * versionEnds: where the saved versions of the file end (asked only when the library refuses the file as a whole).
+ */
+async function loadForInspection(bytes, password, versionEnds = []) {
+  let plain = null;
+  try {
+    plain = await pdfLib.PDFDocument.load(bytes, READ_ONLY_LOAD_OPTIONS);
+  } catch {
+    /* a damaged object graph: the byte-level results stand on their own */
+  }
+  // (Without a picture of the library the key is read from the bytes, as a viewer reads it: fix round 5b. A few
+  // bytes appended by anybody make the library refuse a file, and they must not turn every saved version of an
+  // encrypted file into one that is compared without its key.)
+  let reading = await readingOf(bytes, plain, [password]);
+  if (!plain && reading.encrypted && !reading.access) {
+    // ... nor must a newest version that no longer says how the file opens (the final look, whose audit of the
+    // cross-reference data would say so, cannot be taken on a file the library refuses): the key is a fact of
+    // every version saved before it, and the newest of them that opens gives it. (MAX_VERSION_LOOKS of them are
+    // asked: beyond that the answer stays "not known", as for the looks themselves.)
+    const ends = [...new Set(versionEnds)].filter((end) => end > 0 && end < bytes.length).sort((x, y) => y - x).slice(0, MAX_VERSION_LOOKS);
+    for (const end of ends) {
+      const earlier = await readingOf(bytes.subarray(0, end), null, [password]);
+      if (earlier.encrypted && earlier.access) {
+        reading = earlier;
+        break;
+      }
     }
   }
-  try {
-    return { doc: await pdfLib.PDFDocument.load(bytes, READ_ONLY_LOAD_OPTIONS), decrypted: false };
-  } catch {
-    return { doc: null, decrypted: false };
+  let pictures = !reading.encrypted && plain ? samePictures(plain) : null;
+  if (reading.encrypted) {
+    try {
+      pictures = await loadPictures(bytes, reading, plain);
+    } catch {
+      /* the library cannot read the file: no pictures */
+    }
   }
+  return { pictures, reading, decrypted: Boolean(reading.encrypted && reading.access && pictures) };
 }
 
 function walkAcroForm(doc) {
@@ -217,7 +265,10 @@ function walkAcroForm(doc) {
         const partial = text(dict.get(name("T")));
         const fullName = partial == null ? parentName : (parentName ? `${parentName}.${partial}` : partial);
         const typeObject = lookup(dict.get(name("FT")));
-        const fieldType = typeObject && typeof typeObject.decodeText === "function" ? typeObject.decodeText() : inheritedType;
+        // (a name is read without the library's own decoding, which throws for a very long one and would take the
+        // whole walk of the form with it: fix round 6)
+        const typeText = typeObject instanceof PDFName ? nameTextOf(typeObject) : typeObject && typeof typeObject.decodeText === "function" ? text(typeObject) : null;
+        const fieldType = typeText === null ? inheritedType : typeText;
         const kids = lookup(dict.get(name("Kids")));
         const widgets = [];
         let hasChildFields = false;
@@ -263,9 +314,16 @@ function walkAcroForm(doc) {
 // ------------------------------------------------------------------------------------------------
 // one signature
 
-function describeCoverage(byteRange, fileLength, revisions, contentsNode) {
+/** True when every byte of [from, to) is PDF white space (NUL, HT, LF, FF, CR, SP); also for an empty stretch. */
+function onlyWhiteSpace(bytes, from, to) {
+  for (let i = from; i < to; i++) if (!isPdfWhiteSpace(bytes[i])) return false;
+  return true;
+}
+
+function describeCoverage(bytes, byteRange, revisions, contentsNode) {
   const [a, b, c, d] = byteRange;
   const signedEnd = c + d;
+  const fileLength = bytes.length;
   const coverage = {
     status: "partial",
     startsAtZero: a === 0,
@@ -277,14 +335,22 @@ function describeCoverage(byteRange, fileLength, revisions, contentsNode) {
     revision: null,
     revisionCount: revisions.length,
     laterRevisions: revisions.filter((revision) => revision.eofOffset >= signedEnd).length,
-    endsAtRevisionBoundary: false
+    endsAtRevisionBoundary: false,
+    // bytes after the signed range when ALL of them are white space (0: there are none, or something else is among them)
+    trailingWhiteSpace: 0
   };
-  const at = revisions.find((revision) => signedEnd >= revision.eofOffset + 5 && signedEnd <= revision.end);
+  // The signed range ends at a revision: behind its %%EOF, or behind white space that follows the marker (a
+  // writer may leave more than one line end there and sign all of it).
+  const at = signedEnd <= fileLength
+    ? revisions.find((revision) => signedEnd >= revision.eofOffset + 5 && (signedEnd <= revision.end || onlyWhiteSpace(bytes, revision.end, signedEnd)))
+    : null;
   if (at) {
     coverage.revision = at.index;
     coverage.endsAtRevisionBoundary = true;
   }
-  if (signedEnd === fileLength && coverage.startsAtZero && coverage.gapMatchesContents) coverage.status = "whole-file";
+  // White space cannot hold anything: a tail that is nothing else is not a later revision and not a change.
+  if (signedEnd < fileLength && onlyWhiteSpace(bytes, signedEnd, fileLength)) coverage.trailingWhiteSpace = fileLength - signedEnd;
+  if ((signedEnd === fileLength || coverage.trailingWhiteSpace > 0) && coverage.startsAtZero && coverage.gapMatchesContents) coverage.status = "whole-file";
   else if (coverage.endsAtRevisionBoundary && coverage.startsAtZero && coverage.gapMatchesContents && signedEnd < fileLength) coverage.status = "revision";
   return coverage;
 }
@@ -436,7 +502,7 @@ async function inspectOne(bytes, entry, context) {
   //     is exempt), so they come from the parser when it decrypted the document, or not at all.
   let mText = null;
   if (encrypted) {
-    const decrypted = context.decryptedStrings && entry.object ? context.decryptedStrings(entry.object.num, entry.object.gen) : null;
+    const decrypted = context.decryptedStrings && entry.object ? context.decryptedStrings(entry.object.num, entry.object.gen, entry.dict) : null;
     if (decrypted) {
       report.nameEntry = decrypted.Name;
       report.reason = decrypted.Reason;
@@ -472,7 +538,7 @@ async function inspectOne(bytes, entry, context) {
     return report;
   }
   const [a, b, c, d] = byteRange;
-  const coverage = describeCoverage(byteRange, bytes.length, revisions, contentsNode);
+  const coverage = describeCoverage(bytes, byteRange, revisions, contentsNode);
   report.coverage = coverage;
   if (c + d > bytes.length || a + b > c) {
     problems.push(problem("SIGN_BYTE_RANGE_OUT_OF_FILE", "error"));
@@ -754,9 +820,17 @@ async function inspectOne(bytes, entry, context) {
 
 /**
  * The badge of one signature, computed last (the form walk and the revision comparison add problems).
- *   valid                 intact, covers the whole file (or only signatures / timestamps were added after it)
- *   valid-with-warnings   intact, but something deserves attention (weak algorithm, legacy format, ...)
- *   document-changed      intact for an EARLIER revision; the document was changed afterwards in other ways
+ *   valid                 intact, covers the whole file (white space after the signed part counts as nothing), or
+ *                         only later signatures that verify, document timestamps that show nothing on a page
+ *                         and validation data were added after it
+ *   valid-with-warnings   intact, but something deserves attention: a weak algorithm, a legacy format, ..., or
+ *                         something was added later that is harmless for the pages and explained by no signature
+ *                         (an empty signature field that cannot draw, document properties or bytes nobody signed:
+ *                         a later document timestamp covers none of them),
+ *                         or a visible signature was added to a certified document
+ *   document-changed      intact for an EARLIER revision; the document was changed afterwards in a way that is
+ *                         not allowed (also: a signature field that can draw and that no signature fills, and
+ *                         the field of a later document timestamp that can show on a page)
  *   invalid               digest mismatch, signature value wrong, or a structural rule broken
  *   unknown               could not be verified here (unsupported algorithm, unreadable)
  * "valid" says nothing about WHO signed: that is `trust`.
@@ -770,6 +844,49 @@ function decideVerdict(report) {
   return "valid";
 }
 
+/**
+ * The items of a comparison as the card of ONE signature tells them. The comparison marks a change of the catalog's
+ * /Perms that took the marker of a certification away with certification: "12 0" (whose marker it was). On the card
+ * of that certification the item says so (marker: true), and it is a change nobody stands behind there, whoever
+ * covers the revision (warning: true); on every other card it is the setting it was (NOTES M27).
+ */
+function itemsOnCard(items, certification) {
+  const out = [];
+  for (const item of items) {
+    let told = item;
+    if (item.params && Object.hasOwn(item.params, "certification")) {
+      const { certification: whose, ...params } = item.params;
+      told = certification !== null && whose === certification ? { ...item, params: { ...params, marker: true }, warning: true } : { ...item, params };
+    }
+    if (!out.some((known) => known.code === told.code && JSON.stringify(known.params) === JSON.stringify(told.params))) out.push(told);
+  }
+  return out;
+}
+
+/**
+ * The answer of a comparison, or of one look of it, that does not know (reason: "failed" | "too-many-versions" |
+ * "not-compared"). It says why in an item of its own, as every "unknown" answer does (fix round 6: the card of
+ * such an answer named no reason).
+ */
+const notKnown = (reason) => ({ classification: "unknown", reason, items: [{ code: "SIGN_CHANGE_UNDETERMINED", params: { reason }, allowed: true }], unchanged: false, onlyValidationData: false });
+
+/** A certificate outside its validity period says nothing about whether the signature itself verifies. */
+const CERTIFICATE_VALIDITY_CODES = ["CERT_EXPIRED_AT_SIGNING", "CERT_NOT_YET_VALID_AT_SIGNING"];
+
+/**
+ * Does a signature "verify as a signature", so that it can explain what its revision added to the file?
+ *   verified   its bytes are intact, its value verifies, it covers the file from the start to the end of its
+ *              revision, and no structural rule is broken
+ *   unchecked  nothing speaks against it, but it could not be checked here (an algorithm the platform lacks)
+ *   failed     everything else: it explains nothing
+ */
+function standingOf(signature) {
+  const status = signature.coverage ? signature.coverage.status : null;
+  if ((status !== "whole-file" && status !== "revision") || !signature.integrity || signature.integrity.ok === false) return "failed";
+  if (signature.problems.some((entry) => entry.severity === "error" && !CERTIFICATE_VALIDITY_CODES.includes(entry.code))) return "failed";
+  return signature.integrity.ok === true ? "verified" : "unchecked";
+}
+
 // ------------------------------------------------------------------------------------------------
 // public API
 
@@ -778,7 +895,10 @@ function decideVerdict(report) {
  * @param {object} [options]
  *   trustedCertificates: Uint8Array[] (DER or PEM) roots the caller trusts; without them trust is "not-checked"
  *   now: Date used for "valid today" statements
- *   password: the document password, so that the strings of an encrypted document can be read
+ *   password: the document password of an encrypted file. With it, or with the empty user password (tried by
+ *       itself: it opens most protected files), the strings of the signatures can be read and the comparison of
+ *       revisions compares what a reader is shown. Without the key an AES file cannot be compared: an earlier
+ *       signature then reads "unknown", reason "encrypted" (fix round 5, NOTES M28)
  *   analyzeChanges: false to skip the comparison of revisions (it parses the signed prefix once more)
  *   signal: AbortSignal, looked at between the stages (the PDF parser itself cannot be interrupted)
  * @returns {Promise<{ signatures: object[], unsignedFields: object[], otherByteRanges: object[], document: object }>}
@@ -793,9 +913,12 @@ export async function inspectSignatures(pdfInput, options = {}) {
   const revisions = scanRevisions(bytes);
   const encrypted = looksEncrypted(bytes);
   const { entries: rawEntries, skipped } = collectRawEntries(bytes);
-  const loaded = await loadWithParser(bytes, options.password);
+  // (where a saved version ends for a viewer: behind every "startxref <offset>", with or without "%%EOF")
+  const versionEndsOfFile = [...new Set(scanVersionEnds(bytes))].sort((x, y) => x - y);
+  const loaded = await loadForInspection(bytes, options.password, versionEndsOfFile);
   throwIfAborted(options.signal);
-  const form = walkAcroForm(loaded.doc);
+  // (field names are strings of the document: read from the values when the key is known)
+  const form = walkAcroForm(loaded.pictures ? (loaded.decrypted ? loaded.pictures.values : loaded.pictures.stored) : null);
   const trusted = [];
   for (const entry of options.trustedCertificates || []) {
     let list = [];
@@ -813,10 +936,10 @@ export async function inspectSignatures(pdfInput, options = {}) {
     }
   }
   const context = { revisions, now, encrypted, trusted, decryptedStrings: null };
-  if (encrypted && loaded.doc && loaded.decrypted) {
+  if (encrypted && loaded.decrypted) {
     context.decryptedStrings = (num, gen) => {
       try {
-        const dict = loaded.doc.context.lookup(pdfLib.PDFRef.of(num, gen));
+        const dict = loaded.pictures.values.context.lookup(pdfLib.PDFRef.of(num, gen));
         if (!dict || typeof dict.get !== "function") return null;
         const read = (key) => {
           const value = dict.get(pdfLib.PDFName.of(key));
@@ -826,6 +949,26 @@ export async function inspectSignatures(pdfInput, options = {}) {
       } catch {
         return null;
       }
+    };
+  } else if (encrypted && loaded.reading.encrypted && loaded.reading.access) {
+    // The key is known, but the library gives no picture of the whole file (a few bytes appended by anybody make
+    // it refuse one; check 5-2, own-5 of fix round 5b): the strings of the signature dictionary, as the bytes hold
+    // it, are decrypted with that key. (A signature dictionary is never inside an object stream; a value written
+    // as a reference is not followed and stays unread.)
+    const { access } = loaded.reading;
+    context.decryptedStrings = (num, gen, dict) => {
+      if (!dict || dict.type !== "dict") return null;
+      const read = (key) => {
+        const node = dict.entries.get(key);
+        if (!node || node.type !== "string") return null;
+        try {
+          const plain = access.decryptString(num, gen, node.bytes);
+          return plain ? decodeTextString(plain) : null;
+        } catch {
+          return null;
+        }
+      };
+      return { Name: read("Name"), Reason: read("Reason"), Location: read("Location"), ContactInfo: read("ContactInfo"), M: read("M") };
     };
   }
 
@@ -906,11 +1049,128 @@ export async function inspectSignatures(pdfInput, options = {}) {
   });
 
   // --- what happened after each signature that does not cover the whole file
+  //
+  // A signature stays good only when everything that came later is a later signature or document timestamp
+  // that VERIFIES, or validation data (./revisionDiff.js). The file is therefore judged in stretches, from the
+  // last signature to the first: from a signature up to the end of what the NEXT signature or timestamp that
+  // verifies covers, and from there on whatever was found behind that one.
+  // WHO stands behind a stretch: only a later SIGNATURE that verifies and whose signer is verified (`covered`),
+  // any one later in the file, since its signed range includes everything before it. It vouches for its own field and appearance and for
+  // what was changed before it (document properties, /Perms). A document timestamp says when, never who: it ends
+  // a stretch, but it covers nothing, whoever issued it and whether or not it verifies. It explains its own field
+  // while that field cannot show anything on a page (SIGN_CHANGE_TIMESTAMP_DRAWS otherwise), and nothing else.
+  // What nobody signed is harmless only by what it is.
+  // NOTHING ANYBODY CAN MAKE IMPROVES WHAT IS SAID: a stretch that no signature covers is looked at where every
+  // saved version in it ends, and the findings are joined (the worst wins, every item is kept). What a version
+  // was found to be before something was appended to the file is therefore still said afterwards.
   const certification = signatures.find((signature) => signature.isCertification && signature.docMdp) || null;
+  // "verified" | "unchecked" | "failed": taken BEFORE this pass adds its own findings to a signature
+  const standing = new Map(signatures.map((signature) => [signature, standingOf(signature)]));
+  /**
+   * What a signature dictionary is for a comparison that starts at signedEnd and sees the first `limit` bytes:
+   * how it stands (signatureState), whether it is a document timestamp (isTimestamp), which says when and never
+   * who, so that it explains its own field only while that field cannot show anything on a page, and whether its
+   * signer is verified (isTrustedSigner: the card of the earlier signature says who placed something on a page).
+   */
+  const signatureFactsIn = (signedEnd, limit) => {
+    const last = new Map(); // an object number can be defined several times: the last definition is the one in use
+    for (const signature of signatures) {
+      if (!signature.object || !(signature.objectOffset < limit)) continue;
+      const known = last.get(signature.object);
+      if (!known || known.objectOffset < signature.objectOffset) last.set(signature.object, signature);
+    }
+    return {
+      signatureState: (objectKey) => {
+        const signature = last.get(objectKey);
+        if (!signature) return null;
+        return signature.objectOffset < signedEnd ? "earlier" : standing.get(signature);
+      },
+      isTimestamp: (objectKey) => {
+        const signature = last.get(objectKey);
+        return Boolean(signature) && signature.kind === "document-timestamp";
+      },
+      isTrustedSigner: (objectKey) => {
+        const signature = last.get(objectKey);
+        return Boolean(signature) && Boolean(signature.trust) && signature.trust.status === "trusted";
+      }
+    };
+  };
   const diffCache = new Map();
-  // the comparison needs both revisions as stored: a decrypted document would differ in every string
-  const comparisonDoc = loaded.decrypted ? null : loaded.doc;
-  for (const signature of signatures) {
+  /** The XMP packets read in this inspection, for every comparison of it (./revisionDiff.js: one packet is read once). */
+  const packets = { read: [], work: 0 };
+  /** What one look at the file up to `end` costs, and the work such looks may still ask for in this inspection (see MAX_VERSION_LOOKS). */
+  const objectCount = loaded.pictures ? loaded.pictures.stored.context.enumerateIndirectObjects().length : 0;
+  const lookCost = (end) => objectCount + Math.ceil(end / 1024);
+  let lookWork = Math.max(MIN_LOOK_WORK, LOOK_FACTOR * lookCost(bytes.length));
+  // The comparison is given BOTH pictures of every state (./pictures.js): what stands in the file, for everything
+  // that reads the file, and what a reader is shown, for everything that compares two values. In an encrypted file
+  // the two differ in every string and stream (fix round 5, NOTES M28: compared as stored, an honest AES file
+  // whose writer wrote an unchanged object again read as changed).
+  const prefixDocs = new Map();
+  // A SAVED VERSION IS READ AS A VIEWER OF THAT VERSION READS IT (check 5-2). The reading of the whole file (its
+  // encryption and key) is that of its newest cross-reference section. A later section that names another /Encrypt
+  // or /ID, or none (an "empty revision" anybody can append), changes how the WHOLE file opens, not how the versions
+  // before it were shown: read with the reading of the whole file, every earlier version of an AES file with object
+  // streams lost its pages ("page-tree"), and a content change found there turned from Invalid into "Cannot be
+  // verified" (NOTES M16.7). A version whose newest section says what the newest section of the file says is
+  // read exactly as before.
+  const fileEntries = encryptionEntriesOf(bytes);
+  const readings = new Map();
+  /** How the first `length` bytes are read (./pictures.js readingOf). */
+  const readingAt = async (length) => {
+    if (length === bytes.length) return loaded.reading;
+    if (!readings.has(length)) {
+      const prefix = bytes.subarray(0, length);
+      const own = encryptionEntriesOf(prefix);
+      readings.set(length, own === null || own === fileEntries ? loaded.reading : await readingOf(prefix, null, [options.password]));
+    }
+    return readings.get(length);
+  };
+  /** The pictures of the first `length` bytes, parsed once (null: the comparison loads them, and reports a failure). */
+  const prefixDoc = async (length) => {
+    if (length === bytes.length) return loaded.pictures;
+    if (!prefixDocs.has(length)) {
+      try {
+        prefixDocs.set(length, await loadPictures(bytes.subarray(0, length), await readingAt(length)));
+      } catch {
+        prefixDocs.set(length, null);
+      }
+    }
+    return prefixDocs.get(length);
+  };
+  // THE STRETCHES AND THEIR LOOKS, PLANNED IN SIGNING ORDER (fix round 6, attack 6c). The comparisons below run
+  // from the last signature to the first (each needs what was found behind the next one), but the WORK is given
+  // out here, the earliest stretch first. Until round 6 each stretch took its looks when it was compared, the
+  // last one first: versions appended behind a self-made timestamp spent the whole budget, the stretch of a
+  // certification before it got no look at all, and a marker taken away and put back turned from Invalid into
+  // "Cannot be verified" by an append.
+  const stretches = new Map(); // signedEnd -> { next, limit, covered, versionEnds, looks }
+  for (const signature of options.analyzeChanges !== false ? signatures : []) {
+    if (!signature.coverage || signature.coverage.status !== "revision" || stretches.has(signature.coverage.signedEnd)) continue;
+    const signedEnd = signature.coverage.signedEnd;
+    const later = signatures.filter((other) => other.coverage && other.coverage.signedEnd > signedEnd);
+    // the stretch ends where the next signature or timestamp that verifies ends
+    const next = later.filter((other) => standing.get(other) === "verified").sort((x, y) => x.coverage.signedEnd - y.coverage.signedEnd)[0] || null;
+    const limit = next ? next.coverage.signedEnd : bytes.length;
+    // WHO stands behind it: a later SIGNATURE that verifies (its signed range includes the whole stretch)
+    // and whose SIGNER IS VERIFIED (its certificate leads to one the reader trusts). A document timestamp
+    // never does, whoever issued it; nor does a signature of a self-made certificate, which anybody can
+    // make (check round 4-1: it turned "Valid, with warnings" into "Valid" for a changed title, junk or an
+    // empty revision; NOTES M16.7). Such a signature still explains its own field and appearance.
+    const covered = later.some((other) => other.kind === "signature" && standing.get(other) === "verified" && Boolean(other.trust) && other.trust.status === "trusted" && other.coverage.signedEnd >= limit);
+    // A stretch nobody signed is also looked at where every saved version in it ends: what was found before
+    // something was appended (a timestamp of anybody, validation data) is still said afterwards. (White
+    // space before or behind a version is nothing: it makes no version of its own.)
+    const versionEnds = covered ? [] : versionEndsOfFile.filter((end) => end > signedEnd && end < limit && !onlyWhiteSpace(bytes, signedEnd, end) && !onlyWhiteSpace(bytes, end, limit));
+    // the versions that are looked at one by one: the first ones, as far as the work allowed reaches
+    let looks = 0;
+    let cost = 0;
+    while (looks < versionEnds.length && looks < MAX_VERSION_LOOKS && cost + lookCost(versionEnds[looks]) <= lookWork) cost += lookCost(versionEnds[looks++]);
+    lookWork -= cost;
+    stretches.set(signedEnd, { next, limit, covered, versionEnds, looks });
+  }
+  for (let position = signatures.length - 1; position >= 0; position--) {
+    const signature = signatures[position];
     if (!signature.coverage || signature.coverage.status !== "revision") continue;
     const later = signatures.filter((other) => other !== signature && other.coverage && other.coverage.signedEnd > signature.coverage.signedEnd);
     const changes = {
@@ -921,31 +1181,133 @@ export async function inspectSignatures(pdfInput, options = {}) {
       onlyValidationData: false,
       laterSignatures: later.map((other) => ({ index: other.index, fieldName: other.fieldName, kind: other.kind }))
     };
-    if (loaded.doc && options.analyzeChanges !== false) {
+    let markerGone = false;
+    // (Also when the library gives up on the file as a whole: a few bytes appended by anybody can make it do so,
+    // and the versions before them are still compared. What cannot be read is "unknown"; a change that is not
+    // allowed in a version that can be read stays one.)
+    if (options.analyzeChanges !== false) {
       const signedEnd = signature.coverage.signedEnd;
       if (!diffCache.has(signedEnd)) {
         throwIfAborted(options.signal);
         let comparison;
         try {
-          comparison = await classifyChangesAfter(bytes, signedEnd, comparisonDoc);
+          // (where the stretch ends, who stands behind it, and which of its versions are looked at: planned above)
+          const { next, limit, covered, versionEnds, looks } = stretches.get(signedEnd);
+          const signedDoc = await prefixDoc(signedEnd);
+          const parts = [];
+          let earlier = null; // the document where the version before ends, and that end
+          let earlierEnd = signedEnd;
+          let finalDoc = null;
+          for (const end of [...versionEnds.slice(0, looks), limit]) {
+            throwIfAborted(options.signal);
+            const view = end === bytes.length ? bytes : bytes.subarray(0, end);
+            let doc = null;
+            // ONE LOOK THAT STUMBLES IS ONE LOOK THAT DOES NOT KNOW (fix round 6, attack 6c). Until then anything
+            // thrown inside one look threw away what EVERY look of the stretch had found, with the certification:
+            // a name too long for the library in a later version turned a rewritten page from Invalid into
+            // "Cannot be verified" with nothing in it. (The comparison itself no longer throws for that, see
+            // ./revisionDiff.js classifyChangesAfter; this is for whatever else a look needs.)
+            try {
+              doc = await prefixDoc(end);
+              const reading = await readingAt(end);
+              parts.push(await classifyChangesAfter(view, signedEnd, doc, { signedDoc, covered, earlierVersion: earlier, reading, packets, ...signatureFactsIn(signedEnd, end) }));
+              if (earlier) {
+                // ... and what THIS version holds, seen from the one before it: a version in which nothing is
+                // named is data nobody signed, whatever the versions before it added (only that is taken from
+                // this look; fields and pages are judged against the signed document)
+                const alone = await classifyChangesAfter(view, earlierEnd, doc, { signedDoc: earlier, covered: false, reading, packets, ...signatureFactsIn(earlierEnd, end) });
+                const loose = alone.items.filter((item) => item.code === "SIGN_CHANGE_UNEXPLAINED_DATA");
+                if (loose.length) parts.push({ classification: "signatures-only", reason: null, items: loose, unchanged: true, onlyValidationData: false });
+              }
+            } catch (error) {
+              if (isPdfEditorError(error) && error.code === "SIGN_NO_WEBCRYPTO") throw error;
+              parts.push(notKnown("failed"));
+            }
+            // (kept only when a signature ends there: another stretch starts or ends at that document)
+            if (end !== limit && !signatures.some((other) => other.coverage && other.coverage.signedEnd === end)) prefixDocs.delete(end);
+            earlier = doc;
+            earlierEnd = end;
+            finalDoc = doc;
+          }
+          // A field that an earlier version left unsigned (empty, or with the appearance a form tool gives it) and
+          // that a SIGNATURE that verifies fills where the stretch ends is that signature's own field, whoever the
+          // signer is (the two-step workflow: one revision prepares the field of the next signer, the next one
+          // signs it). It is told as what it is at the end, exactly as when field and signature come in one
+          // version, not as the unsigned field it was in between. A timestamp fills nothing in that sense: it
+          // says when, never who.
+          const UNSIGNED_FIELD = ["SIGN_CHANGE_SIGNATURE_FIELD_EMPTY", "SIGN_CHANGE_SIGNATURE_FIELD_UNSIGNED"];
+          const atTheEnd = signatureFactsIn(signedEnd, limit);
+          const signedAtTheEnd = (fieldKey) => {
+            if (!finalDoc || typeof fieldKey !== "string") return false;
+            const [number, generation] = fieldKey.split(" ").map(Number);
+            const field = finalDoc.stored.context.lookup(pdfLib.PDFRef.of(number, generation));
+            const value = field instanceof pdfLib.PDFDict ? field.get(pdfLib.PDFName.of("V")) : null;
+            if (!(value instanceof pdfLib.PDFRef)) return false;
+            const key = `${value.objectNumber} ${value.generationNumber}`;
+            return atTheEnd.signatureState(key) === "verified" && !atTheEnd.isTimestamp(key);
+          };
+          // (which signature the signed document names as its certification is the same fact for every look of
+          // the stretch: the joined answer carries it also when the first look could not say it)
+          const named = parts.map((part) => part.certification).find(Boolean) || null;
+          if (named && !parts[0].certification) parts[0] = { ...parts[0], certification: named };
+          comparison = null;
+          parts.forEach((part, index) => {
+            let told = part;
+            if (index < parts.length - 1 && part.items.some((item) => UNSIGNED_FIELD.includes(item.code) && signedAtTheEnd(item.params.object))) {
+              const items = part.items.filter((item) => !(UNSIGNED_FIELD.includes(item.code) && signedAtTheEnd(item.params.object)));
+              told = { ...part, items, classification: part.classification === "unknown" ? "unknown" : items.some((item) => !item.allowed) ? "other" : "signatures-only" };
+            }
+            comparison = comparison ? joinChanges(comparison, told) : told;
+          });
+          // more versions than were looked at one by one: what they were before the last one is not known
+          if (looks < versionEnds.length) comparison = joinChanges(comparison, notKnown("too-many-versions"));
+          // ... and behind it: what was found when that signature itself was examined (earlier in this pass)
+          if (next && next.coverage.status === "revision") {
+            comparison = joinChanges(comparison, diffCache.get(limit) || notKnown("not-compared"));
+          }
         } catch (error) {
           if (isPdfEditorError(error) && error.code === "SIGN_NO_WEBCRYPTO") throw error;
           // a document the comparison stumbles over: what changed stays unknown, which is never "valid"
-          comparison = { classification: "unknown", reason: "failed", items: [], unchanged: false, onlyValidationData: false };
+          comparison = notKnown("failed");
         }
         diffCache.set(signedEnd, comparison);
       }
-      Object.assign(changes, diffCache.get(signedEnd));
+      const told = diffCache.get(signedEnd);
+      // M27: this signature CERTIFIES when it declares DocMDP itself and the document it signed names its dictionary
+      // as the certification; its marker is gone when a later state no longer names that dictionary there
+      markerGone = Boolean(signature.docMdp) && Boolean(signature.object) && told.certification === signature.object && (told.markers || []).includes(signature.object);
+      Object.assign(changes, told, { items: itemsOnCard(told.items, markerGone ? signature.object : null) });
+      delete changes.certification;
+      delete changes.markers;
     }
     signature.changesAfterSigning = changes;
     const index = signature.problems.findIndex((entry) => entry.code === "SIGN_CHANGED_AFTER_SIGNING");
     if (changes.classification === "signatures-only") {
       // not a defect of this signature: the generic warning becomes information
       if (index >= 0) signature.problems[index] = problem("SIGN_LATER_REVISIONS", "info", signature.problems[index].params);
+      // harmless for what the pages show, but explained by no signature, timestamp or validation data: each one
+      // is a warning of its own (the verdict is "valid-with-warnings" at best)
+      for (const item of changes.items) if (item.warning) signature.problems.push(problem(item.code, "warning", item.params));
+    }
+    // A certification is checked against EVERYTHING that came later. It is judged by what the signature itself
+    // declares (signed with it), not by a catalog entry that a later revision can take away.
+    if (signature.docMdp) {
+      // The entry that names this signature as the certification of the document (/Perms /DocMDP) was taken away or
+      // pointed elsewhere afterwards: a change NO certification allows, at every level, whoever signs later and
+      // whether or not a later signature covers the revision (fix round 5, NOTES M27; pyHanko says the same).
+      if (markerGone) signature.problems.push(problem("SIGN_DOCMDP_VIOLATION", "error", { what: "marker" }));
       const realSignatures = later.filter((other) => other.kind === "signature");
-      if (certification && certification.docMdp.level === 1 && realSignatures.length && signature === certification) {
-        // this certification allows no changes, but a signature was added afterwards
-        signature.problems.push(problem("SIGN_DOCMDP_VIOLATION", "error"));
+      if (signature.docMdp.level === 1) {
+        // "no changes": only white space, validation data, what every save refreshes in the document properties
+        // and a document timestamp that cannot show may follow (a changed title or a removed /Perms is a
+        // violation, whoever stamped the file afterwards). What was found counts also when not everything could
+        // be compared ("unknown" with items: a stretch with more versions than are looked at one by one).
+        const beyond = changes.items.some((item) => !item.allowed || item.warning);
+        if (realSignatures.length || beyond) signature.problems.push(problem("SIGN_DOCMDP_VIOLATION", "error", { what: realSignatures.length ? "signature" : "other" }));
+      } else if (changes.classification === "signatures-only" && changes.items.some((item) => item.code === "SIGN_CHANGE_SIGNATURE_WIDGET_ADDED" && item.params.visible === true)) {
+        // a later signature in a NEW field that is visible: strict validators call that a violation, lenient
+        // ones accept it. Neither "valid" nor "invalid": a warning on the certification.
+        signature.problems.push(problem("SIGN_DOCMDP_VISIBLE_SIGNATURE", "warning"));
       }
     }
   }

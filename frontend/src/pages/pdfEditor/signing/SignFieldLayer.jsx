@@ -5,6 +5,7 @@ import { resizeCursor } from "../model/transform.js";
 import { SIGNATURE_FIELD_ID, SIGNATURE_FIELD_TYPE } from "../tools/interaction.js";
 import { useDocument, useEditor, useInteraction } from "../ui/editorHooks.js";
 import { clearField, nudgeField } from "./certSignFlow.js";
+import { bindFieldCapture } from "./fieldCapture.js";
 import { FIELD_HANDLES, fieldScreenBox, liveField } from "./fieldGeometry.js";
 import { useSigningBag, useStampPreview } from "./signingHooks.js";
 import "../styles/signing.css";
@@ -21,6 +22,7 @@ import "../styles/signing.css";
 //     The layer listens natively and stops the events: the overlay feature under it must not see a gesture
 //     that is not about an object of the document.
 //   * the outline of "Go to signature" (two seconds).
+// The rectangle itself (FieldRectangle) is shared with the signature box of "E-sign" (esign/EsignBoxLayer.jsx).
 //
 // Keyboard: the rectangle takes the focus (Tab); the arrow keys move it by 1 pt, with Shift by 10 pt; Delete
 // removes it. Presets and numbers are in the drawer.
@@ -35,25 +37,31 @@ function Flash({ page, view, rect }) {
   return <div className="pdfx-sign-flash" data-testid="pdfx-sign-flash" style={{ left: left * scale - 4, top: top * scale - 4, width: (right - left) * scale + 8, height: (bottom - top) * scale + 8 }} />;
 }
 
-function FieldOnPage({ page, view, flow }) {
-  const { t } = useI18n();
+/** The test hooks of the rectangle of "Sign with certificate"; E-sign passes its own (pdfx-esign-...). */
+const FIELD_TEST_IDS = Object.freeze({ field: "pdfx-sign-field", capture: "pdfx-sign-capture", handle: "pdfx-sign-handle" });
+
+/**
+ * The rectangle of a signature on one page and, in a position step, the pointer layer over the page: shared by
+ * "Sign with certificate" (the field of certSignFlow.js) and "E-sign" (the box of esign/esignFlow.js). The
+ * caller computes the box as the reader sees it now (fieldGeometry.js liveField while a gesture runs) and the
+ * picture inside it; this component draws both and feeds the interaction reducer.
+ *   box         { left, top, width, height } in points on this page, or null (the rectangle is on another page)
+ *   positioning the position step is open: the rectangle can be moved, resized, nudged and removed
+ *   capturing   the layer over the page takes the pointer (position step, Select or the certSign tool, no Space)
+ *   image       the data URL of the picture inside, or null
+ *   label       the accessible name of the rectangle
+ *   onNudge(key, distance) -> boolean, onClear()
+ */
+export function FieldRectangle({ page, view, box, positioning, capturing, tool, image, label, onNudge, onClear, testIds = FIELD_TEST_IDS }) {
   const editor = useEditor();
-  const interaction = useInteraction();
-  const pages = useDocument((state) => state.pages);
   const captureRef = useRef(null);
   const fieldRef = useRef(null);
   const { ui, viewer } = editor;
-  const capturing = flow.positioning && (interaction.tool === "certSign" || interaction.tool === "select") && !interaction.spaceHeld;
-  const scaleOf = (pageId) => (pageId === page.id ? view.scale : viewer.getPageView(pageId)?.scale || view.scale);
-  const field = flow.positioning ? liveField(flow.field, interaction, { pages, scaleOf }) : flow.field;
-  const box = field && field.pageId === page.id ? fieldScreenBox(field, page) : null;
-  const preview = useStampPreview(box?.width, box?.height, Boolean(box));
   const pageId = page.id;
 
   useEffect(() => {
     const element = captureRef.current;
     if (!element || !capturing) return undefined;
-    let pointer = null;
     const place = (event) => {
       const origin = element.getBoundingClientRect();
       return { x: event.clientX - origin.left, y: event.clientY - origin.top };
@@ -73,11 +81,7 @@ function FieldOnPage({ page, view, flow }) {
       if (node?.closest("[data-sign-field]")) return { kind: "object", id: SIGNATURE_FIELD_ID, type: SIGNATURE_FIELD_TYPE };
       return { kind: "page" };
     };
-    const onDown = (event) => {
-      if (event.button !== 0 || pointer !== null) return;
-      event.stopPropagation();
-      event.preventDefault();
-      const target = targetOf(event);
+    const beforeDown = (target) => {
       if (target.kind === "page") {
         // empty paper: a new rectangle is drawn (it replaces the one that is there)
         if (ui.getState().interaction.tool !== "certSign") ui.runInteraction({ type: "tool", tool: "certSign" });
@@ -86,101 +90,85 @@ function FieldOnPage({ page, view, flow }) {
         if (!ui.getState().interaction.selection.includes(SIGNATURE_FIELD_ID)) ui.runInteraction({ type: "setSelection", ids: [SIGNATURE_FIELD_ID] });
         fieldRef.current?.focus({ preventScroll: true });
       }
-      pointer = event.pointerId;
-      element.setPointerCapture?.(pointer);
-      ui.runInteraction({ type: "pointerdown", pageId, ...place(event), button: 0, pointerType: event.pointerType || "mouse", target, shift: event.shiftKey, alt: false });
     };
-    const onMove = (event) => {
-      if (event.pointerId !== pointer) return;
-      event.stopPropagation();
-      ui.runInteraction({ type: "pointermove", ...place(event), shift: event.shiftKey, over: over(event) });
-    };
-    const release = () => {
-      if (pointer !== null && element.hasPointerCapture?.(pointer)) element.releasePointerCapture(pointer);
-      pointer = null;
-    };
-    const onUp = (event) => {
-      if (event.pointerId !== pointer) return;
-      event.stopPropagation();
-      const position = place(event);
-      const target = over(event);
-      release();
-      ui.runInteraction({ type: "pointerup", ...position, over: target });
-    };
-    const onCancel = (event) => {
-      if (event.pointerId !== pointer) return;
-      release();
-      ui.runInteraction({ type: "pointercancel" });
-    };
-    // a click must not reach what lies under the layer either
-    const swallow = (event) => event.stopPropagation();
-    element.addEventListener("pointerdown", onDown);
-    element.addEventListener("pointermove", onMove);
-    element.addEventListener("pointerup", onUp);
-    element.addEventListener("pointercancel", onCancel);
-    element.addEventListener("click", swallow);
-    element.addEventListener("dblclick", swallow);
-    element.addEventListener("contextmenu", swallow);
-    return () => {
-      element.removeEventListener("pointerdown", onDown);
-      element.removeEventListener("pointermove", onMove);
-      element.removeEventListener("pointerup", onUp);
-      element.removeEventListener("pointercancel", onCancel);
-      element.removeEventListener("click", swallow);
-      element.removeEventListener("dblclick", swallow);
-      element.removeEventListener("contextmenu", swallow);
-      if (pointer !== null) {
-        release();
-        ui.runInteraction({ type: "pointercancel" });
-      }
-    };
+    // pointerdown / move / up / cancel / lostpointercapture: a release that gets lost never leaves the
+    // reducer's gesture set (outputs are refused while one runs)
+    return bindFieldCapture(element, { ui, pageId, place, over, targetOf, beforeDown });
   }, [capturing, pageId, ui, viewer]);
 
   const { scale } = view;
-  const pageNumber = pages.findIndex((candidate) => candidate.id === page.id) + 1;
   const rectangle = box ? (
     <div
       ref={fieldRef}
       className="pdfx-sign-field"
       role="group"
-      aria-label={t("Signature rectangle on page {number}", { number: pageNumber })}
-      tabIndex={flow.positioning ? 0 : undefined}
+      aria-label={label}
+      tabIndex={positioning ? 0 : undefined}
       data-sign-field="true"
       data-object-id={capturing ? SIGNATURE_FIELD_ID : undefined}
       data-kind={capturing ? SIGNATURE_FIELD_TYPE : undefined}
-      data-active={flow.positioning ? "true" : "false"}
+      data-active={positioning ? "true" : "false"}
       data-page-id={page.id}
       data-left={box.left.toFixed(2)}
       data-top={box.top.toFixed(2)}
       data-width={box.width.toFixed(2)}
       data-height={box.height.toFixed(2)}
-      data-stamp={preview && !preview.empty ? "true" : "false"}
-      data-testid="pdfx-sign-field"
+      data-stamp={image ? "true" : "false"}
+      data-testid={testIds.field}
       style={{ left: box.left * scale, top: box.top * scale, width: box.width * scale, height: box.height * scale }}
       onKeyDown={(event) => {
-        if (!flow.positioning) return;
+        if (!positioning) return;
         if (event.key.startsWith("Arrow")) {
-          if (nudgeField(editor, event.key, event.shiftKey ? 10 : 1)) {
+          if (onNudge?.(event.key, event.shiftKey ? 10 : 1)) {
             event.preventDefault();
             event.stopPropagation();
           }
         } else if (event.key === "Delete") {
           event.preventDefault();
           event.stopPropagation();
-          clearField(editor);
+          onClear?.();
         }
       }}
     >
-      {preview && !preview.empty ? <img src={preview.url} alt="" draggable={false} /> : null}
-      {flow.positioning ? FIELD_HANDLES.map((handle) => <span key={handle} className="pdfx-sign-handle" data-sign-handle={handle} data-testid="pdfx-sign-handle" style={{ cursor: resizeCursor(handle, 0) }} />) : null}
+      {image ? <img src={image} alt="" draggable={false} /> : null}
+      {positioning ? FIELD_HANDLES.map((handle) => <span key={handle} className="pdfx-sign-handle" data-sign-handle={handle} data-testid={testIds.handle} style={{ cursor: resizeCursor(handle, 0) }} />) : null}
     </div>
   ) : null;
 
   if (!capturing) return rectangle;
   return (
-    <div ref={captureRef} className="pdfx-sign-capture" data-tool={interaction.tool} data-testid="pdfx-sign-capture">
+    <div ref={captureRef} className="pdfx-sign-capture" data-tool={tool} data-testid={testIds.capture}>
       {rectangle}
     </div>
+  );
+}
+
+function FieldOnPage({ page, view, flow }) {
+  const { t } = useI18n();
+  const editor = useEditor();
+  const interaction = useInteraction();
+  const pages = useDocument((state) => state.pages);
+  const { viewer } = editor;
+  const capturing = flow.positioning && (interaction.tool === "certSign" || interaction.tool === "select") && !interaction.spaceHeld;
+  const scaleOf = (pageId) => (pageId === page.id ? view.scale : viewer.getPageView(pageId)?.scale || view.scale);
+  const field = flow.positioning ? liveField(flow.field, interaction, { pages, scaleOf }) : flow.field;
+  const box = field && field.pageId === page.id ? fieldScreenBox(field, page) : null;
+  const preview = useStampPreview(box?.width, box?.height, Boolean(box));
+  // the viewer knows the number of its page (a walk through the page list on every page was quadratic)
+  const pageNumber = view.pageNumber || pages.findIndex((candidate) => candidate.id === page.id) + 1;
+  return (
+    <FieldRectangle
+      page={page}
+      view={view}
+      box={box}
+      positioning={flow.positioning}
+      capturing={capturing}
+      tool={interaction.tool}
+      image={preview && !preview.empty ? preview.url : null}
+      label={t("Signature rectangle on page {number}", { number: pageNumber })}
+      onNudge={(key, distance) => nudgeField(editor, key, distance)}
+      onClear={() => clearField(editor)}
+    />
   );
 }
 

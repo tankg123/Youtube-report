@@ -20,7 +20,7 @@ function ToastItem({ toast }) {
           {toast.actionLabel || t("Undo")}
         </button>
       ) : null}
-      <button type="button" className="pdfx-toast-close" aria-label={t("Dismiss")} data-testid="pdfx-toast-dismiss" onClick={() => ui.dismissToast(toast.id)}>
+      <button type="button" className="pdfx-toast-close" aria-label={t("Close")} data-testid="pdfx-toast-dismiss" onClick={() => ui.dismissToast(toast.id)}>
         <X size={14} strokeWidth={2} aria-hidden="true" />
       </button>
     </div>

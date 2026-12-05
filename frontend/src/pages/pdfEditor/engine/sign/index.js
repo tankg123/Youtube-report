@@ -187,6 +187,14 @@ const SIGN_OPTION_NAMES = new Set([
  * Signs a PDF with a certificate: the result is the input, byte for byte, followed by ONE incremental
  * revision in the cross-reference style of the input (earlier signatures stay valid).
  *
+ * PRECONDITION (regression pass 5): the PDF library must read `bytes` as a viewer does. The objects the
+ * revision rewrites (the page or its /Annots, the catalog, the form) are written as the LIBRARY read them, and
+ * signPdf does not check that reading against the cross-reference data or against names the library decodes
+ * twice ("/Co#236Etents" is /Contents for the library and another key for pdf.js). The product signs only
+ * bytes the library wrote itself or a source that engine/export loadForEdit accepted (it refuses the others
+ * with EXPORT_SOURCE_INCONSISTENT, and such a document opens view-only and is never signed). A caller that
+ * passes other bytes may get a signed file that shows other content than the file it was given.
+ *
  * @param {Uint8Array} bytes
  * @param {object} options
  *   signer: { certificate: Uint8Array (DER), chain?: Uint8Array[] (DER), privateKey: CryptoKey } as returned by
@@ -259,8 +267,9 @@ const INSPECT_OPTION_NAMES = new Set(["trustedCertificates", "now", "password", 
  * @param {Uint8Array} bytes
  * @param {{ trustedCertificates?: Uint8Array[], now?: Date, password?: string, analyzeChanges?: boolean, signal?: AbortSignal }} [options]
  *        trustedCertificates: DER certificates or PEM bundles; without them trust is "not-checked"; now: the instant of
- *        "valid today"; password: of an encrypted document (its strings are ciphertext otherwise); analyzeChanges:
- *        false skips the comparison of revisions; signal: looked at between the stages
+ *        "valid today"; password: of an encrypted document (the empty user password is tried by itself; without
+ *        the key the strings are ciphertext and what was changed after a signature cannot be determined);
+ *        analyzeChanges: false skips the comparison of revisions; signal: looked at between the stages
  *        trust.status is "trusted" only when the signature value verified with the signer certificate AND every
  *        link from that certificate up to one of trustedCertificates verified cryptographically AND the path obeys
  *        its authorities (CA flag, certificate-signing usage, path length, no critical extension that is not

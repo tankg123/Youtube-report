@@ -8,13 +8,14 @@ import DialogFrame, { DialogButton } from "./DialogFrame.jsx";
 // words. After a failed verification it also says why a file that might still show removed content is never
 // created, and offers the one thing that can still help: every marked page as a picture.
 //
-// Props: code (of the error), message (its sentence from messages.js), purpose, hadMarks, redactPath.
+// Props: code (of the error), message (its sentence from messages.js), purpose, hadMarks, redactPath,
+// rasterAvailable (false: pages cannot become pictures in this visit, so that way out is not offered).
 // onClose("retry") = build again; onClose("convert") = build again with the marked pages as pictures;
 // anything else = close. Test hooks: pdfx-dialog-exportFailed with pdfx-export-failed (data-code,
 // data-verification), pdfx-export-nothing, pdfx-action-failed-close / -convert / -retry.
-export default function ExportFailedDialog({ code = "", message, purpose = "download", hadMarks = false, redactPath = "hybrid", onClose }) {
+export default function ExportFailedDialog({ code = "", message, purpose = "download", hadMarks = false, redactPath = "hybrid", rasterAvailable = true, onClose }) {
   const { t } = useI18n();
-  const texts = describeFailure(code, { purpose, hadMarks, redactPath });
+  const texts = describeFailure(code, { purpose, hadMarks, redactPath, rasterAvailable });
   const closeRef = useRef(null);
   const leadId = useId();
   return (
@@ -36,9 +37,12 @@ export default function ExportFailedDialog({ code = "", message, purpose = "down
               {t("Try with the marked pages as images")}
             </DialogButton>
           ) : null}
-          <DialogButton variant="primary" data-testid="pdfx-action-failed-retry" onClick={() => onClose("retry")}>
-            {t("Try again")}
-          </DialogButton>
+          {/* (not after a refused picture path: the same build would be refused again in this visit) */}
+          {texts.canRetry ? (
+            <DialogButton variant="primary" data-testid="pdfx-action-failed-retry" onClick={() => onClose("retry")}>
+              {t("Try again")}
+            </DialogButton>
+          ) : null}
         </>
       }
     >

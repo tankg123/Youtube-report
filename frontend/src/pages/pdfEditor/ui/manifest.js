@@ -19,8 +19,10 @@ export const MANIFEST_MEMBERS = Object.freeze({
   toolActivators: "map", // { toolId: (editor) => void | Promise }
   commands: "map", // { commandId: (editor, event) => boolean }
   effectExecutor: "function", // (editor, effects, event) => void
+  settleInput: "function", // (editor) => void | Promise: commits input the document store does not hold yet
   onDocumentOpened: "function", // (editor, { sourceId, facts, name }) => void
-  onDocumentClosed: "function" // (editor) => void
+  onDocumentClosed: "function", // (editor) => void
+  onEditorClosed: "function" // (editor) => void: the editor is being left (the page unmounts)
 });
 
 const isComponent = (value) => typeof value === "function" || (Boolean(value) && typeof value === "object" && "$$typeof" in value);
@@ -66,8 +68,8 @@ export function checkManifest(manifest, label = "manifest") {
  *   pageOverlays: Function[], propertiesPanel: Function | null, selectionBars: Function[], contextMenus: Function[],
  *   panels: Array<{ id, labelKey, icon, component, order }>, dialogs: object, drawers: object, fullScreenViews: object,
  *   banners: Function[], statusItems: Function[], toolActivators: { [toolId]: Function[] },
- *   commands: { [commandId]: Function[] }, effectExecutors: Function[], onDocumentOpened: Function[],
- *   onDocumentClosed: Function[], problems: string[]
+ *   commands: { [commandId]: Function[] }, effectExecutors: Function[], settleInput: Function[],
+ *   onDocumentOpened: Function[], onDocumentClosed: Function[], onEditorClosed: Function[], problems: string[]
  * }}
  *   One id for two panels, dialogs, drawers or views is a problem (the first one stays); tool activators and
  *   commands of the same id are all kept and asked in order.
@@ -87,8 +89,10 @@ export function mergeManifests(manifests) {
     toolActivators: {},
     commands: {},
     effectExecutors: [],
+    settleInput: [],
     onDocumentOpened: [],
     onDocumentClosed: [],
+    onEditorClosed: [],
     problems: []
   };
   const panelIds = new Set();
@@ -130,8 +134,10 @@ export function mergeManifests(manifests) {
       }
     }
     if (typeof manifest.effectExecutor === "function") merged.effectExecutors.push(manifest.effectExecutor);
+    if (typeof manifest.settleInput === "function") merged.settleInput.push(manifest.settleInput);
     if (typeof manifest.onDocumentOpened === "function") merged.onDocumentOpened.push(manifest.onDocumentOpened);
     if (typeof manifest.onDocumentClosed === "function") merged.onDocumentClosed.push(manifest.onDocumentClosed);
+    if (typeof manifest.onEditorClosed === "function") merged.onEditorClosed.push(manifest.onEditorClosed);
   });
   merged.panels.sort((a, b) => a.order - b.order);
   return merged;

@@ -551,7 +551,7 @@
 }
 
 .pdfx-root .pdfx-number-steps button:disabled {
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 

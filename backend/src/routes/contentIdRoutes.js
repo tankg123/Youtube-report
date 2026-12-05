@@ -61,6 +61,7 @@ router.get("/asset-check/:networkId/:assetId", allowRoles(...CONTENT_ID_ROLES), 
 // their labels.
 router.get("/claims/accounts", allowRoles(...CLAIM_MANAGER_ROLES), claims.listAccounts);
 router.post("/claims/search", allowRoles(...CLAIM_MANAGER_ROLES), claims.search);
+router.post("/claims/videos/third-party-uploads", allowRoles(...CLAIM_MANAGER_ROLES), claims.getThirdPartyUploads);
 router.post("/claims/videos/:videoId/third-party-uploads", allowRoles(...CLAIM_MANAGER_ROLES), claims.getThirdPartyUploads);
 router.post("/claims/release", allowRoles(...CLAIM_MANAGER_ROLES), claims.release);
 router.post("/claims/reinstate", allowRoles(...CLAIM_MANAGER_ROLES), claims.reinstate);
@@ -104,6 +105,7 @@ router.delete("/delivery/audio-uploads/:id", allowRoles(...CONTENT_ID_ROLES), de
 router.get("/delivery/products", allowRoles(...CONTENT_ID_ROLES), delivery.listProducts);
 router.post("/delivery/products", allowRoles(...CONTENT_ID_ROLES), delivery.createProduct);
 router.get("/delivery/products/:id", allowRoles(...CONTENT_ID_ROLES), delivery.getProduct);
+router.get("/delivery/products/:id/claims", allowRoles(...CONTENT_ID_ROLES), delivery.getVideoBatchClaims);
 router.get("/delivery/products/:id/progress", allowRoles(...CONTENT_ID_ROLES), delivery.getProductProgress);
 // Persisted delivery logs: paged/filtered listing, one entry per delivery run, full export.
 router.get("/delivery/products/:id/logs", allowRoles(...CONTENT_ID_ROLES), delivery.listProductLogs);

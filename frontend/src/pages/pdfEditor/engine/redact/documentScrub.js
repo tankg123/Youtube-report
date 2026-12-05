@@ -10,6 +10,7 @@
 //   listTextCarriers(pdfDoc, pageIndex)                         what is left on a page besides content (tests)
 //   stripStructureWords(pdfDoc, removedStrings)                 words anywhere in the tree that repeat removed text
 //   findTextElsewhere(pdfDoc, removedStrings)                   bookmarks, properties, attachments ... that repeat it
+//   piecesOf(run)                                               the pieces of a removed run that are looked for too
 //   countEmbeddedFiles(pdfDoc)                                  attached files (the engine cannot look into most)
 //   decodeTextBytes(bytes)                                      the text of a stream in UTF-8 or UTF-16
 //   collectGarbage(pdfDoc, { final })                           deletes objects the trailer cannot reach
@@ -48,9 +49,20 @@
 //
 // COPIES ELSEWHERE (findTextElsewhere). Reported, never deleted: bookmark titles, document properties and XMP
 // packets (decoded by their byte-order mark; UTF-16 without one is recognised by its zero bytes), names and
-// values of form fields, texts of annotations that stay, scripts, and attached files: their names always,
-// their content when it is text. An attachment that is compressed or binary cannot be searched, so the
-// caller is also told HOW MANY files are attached (countEmbeddedFiles -> REDACT_ATTACHMENTS_NOT_CHECKED).
+// values of form fields, texts of annotations that stay, link addresses, scripts, and attached files: their
+// names always, their content when it is text. A copy counts when it holds a whole removed run, lies inside
+// one, or holds a PIECE of one (piecesOf: a code, a number, a name of two or three words), so that a line
+// removed by one click is still found in a note that repeats only its number. White space (and the soft
+// hyphen and zero-width characters), accents, letter case, widths (full-width forms, ligatures) and the kind
+// of dash do not matter ("nguyenvanan@..." repeats a removed "Nguyễn Văn An"); a text with %XX sequences is
+// compared decoded as well, up to three times, and a web address (a link, where a form is sent, the base of
+// the links) also with a "+" of its query read as a space ("mailto:john.smith%40acme.com" repeats a removed
+// "John.Smith@Acme.com"); a text with markup (rich text, XFA, XMP) also without its tags and with its
+// character entities decoded. The name, tooltip and mapping name of a form field count only when they
+// contain removed text (a field "fullName" beside the removed label "Full name:" is no copy); where a form is
+// sent is a place of the form. A removed run (or piece) that keeps fewer than three characters once folded, such
+// as a run of combining marks only, is not looked for. An attachment that is compressed or binary cannot be searched, so the caller
+// is also told HOW MANY files are attached (countEmbeddedFiles -> REDACT_ATTACHMENTS_NOT_CHECKED).
 import { pdfLib } from "../lib.js";
 import { A, normRect, rectsIntersect } from "./pdfAccess.js";
 
@@ -431,12 +443,18 @@ export function removeAnnotations(pdfDoc, pageIndex, { rects = null, all = false
   return result;
 }
 
-/** Deletes page entries that can hold a copy of the page as it was: thumbnail, private application data ... */
+/** What a page that became a picture keeps of its dictionary: its boxes, its new content and resources, the tree. */
+const RASTER_PAGE_KEYS = new Set(["Type", "Parent", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox", "Rotate", "UserUnit", "Contents", "Resources", "Annots", "Tabs", "Dur", "Trans"]);
+
+/**
+ * Deletes page entries that can hold a copy of the page as it was: thumbnail, private application data ...
+ * A page that became a picture (raster) keeps only RASTER_PAGE_KEYS: any other entry (one of a producer's own,
+ * too) could still lead to what the page showed, or to data of other pages. Returns the keys deleted.
+ */
 export function stripPageExtras(pdfDoc, pageIndex, { raster = false } = {}) {
   const pageNode = pdfDoc.getPage(pageIndex).node;
   const removed = [];
-  const keys = ["Thumb", "PieceInfo", "Metadata"];
-  if (raster) keys.push("B", "AA", "Group", "SeparationInfo", "VP", "PresSteps", "BoxColorInfo");
+  const keys = raster ? pageNode.keys().map((name) => name.decodeText()).filter((key) => !RASTER_PAGE_KEYS.has(key)) : ["Thumb", "PieceInfo", "Metadata"];
   for (const k of keys) {
     if (pageNode.has(A.N(k))) {
       pageNode.delete(A.N(k));
@@ -450,14 +468,16 @@ export function stripPageExtras(pdfDoc, pageIndex, { raster = false } = {}) {
  * A test "does this text repeat removed text?" for the words that hang on the ANCESTORS of an element that
  * lost content: any removed run of two or more characters counts (contained in the text, or containing it).
  * No length limit of six characters here, as the document-wide search has it: the title of the section a
- * redacted line stands in is close enough to the line to be read as its copy. null when nothing was removed.
+ * redacted line stands in is close enough to the line to be read as its copy. Letter case does not matter
+ * (squashText); the two characters are counted on the text as written. null when nothing was removed.
  */
 function removedMatcher(removedStrings) {
-  const needles = [...new Set((removedStrings || []).map(squashText).filter((text) => [...text].length >= 2))];
+  const longEnough = (text) => [...spaceless(text)].length >= 2;
+  const needles = [...new Set((removedStrings || []).filter(longEnough).map(squashText))];
   if (!needles.length) return null;
   return (raw) => {
     const text = squashText(raw);
-    return [...text].length >= 2 && needles.some((needle) => text.includes(needle) || needle.includes(text));
+    return longEnough(raw) && needles.some((needle) => text.includes(needle) || needle.includes(text));
   };
 }
 
@@ -784,14 +804,346 @@ export function releaseOrphanedObjects(pdfDoc, candidates, { replacements = new 
 
 // ---------------------------------------------------------------- copies of the removed text elsewhere
 const WHITE_SPACE = new RegExp(`[\\s${String.fromCharCode(0xa0, 0x200b, 0xfeff)}]+`, "g");
-const squashText = (text) => text.normalize("NFC").replace(WHITE_SPACE, "");
+// White space and what is ignored like it (round 4, M22.1): the soft hyphen, the zero-width space, non-joiner
+// and joiner, the word joiner and the byte-order mark (a writer or a tool puts them inside words).
+// (the joiner U+200D stands outside the character class: inside one it would join its neighbours)
+const IGNORED = new RegExp(`(?:[\\s${String.fromCharCode(0xa0, 0xad, 0x200b, 0x200c, 0x2060, 0xfeff)}]|${String.fromCharCode(0x200d)})+`, "g");
+/** The text with composed accents and without white space: what the length limits are counted on. */
+const spaceless = (text) => text.normalize("NFC").replace(IGNORED, "");
+// Letter case does not matter (review 3, M14): both sides are upper-cased (it has no context rule; lower-casing
+// has one for the Greek final sigma), the iota subscript becomes a capital iota there. Accents and widths do
+// not matter either (round 4, M22.1: "Nguyễn Văn An" on the page, "nguyenvanan@..." in a link, "HELENE" for
+// "Hélène", full-width "ＡＣＣＴ" for "ACCT"): then the compatibility decomposition (NFKD: full-width and other
+// compatibility forms, ligatures), the nonspacing and enclosing marks removed (the accents; a spacing mark of
+// an Indic script is a letter of its word and stays), đ / Đ, whose stroke is no mark, read as D, the capital
+// sharp s as "SS" (its small form upper-cases so), and a second upper-casing for the compatibility forms that
+// decompose to small letters (ª, ℓ). Checked over U+0000 to U+2FFFF: no letter folds apart from its small or
+// capital form (round 3 mapped the dotted capital I and the capital theta symbol by hand; the decomposition
+// takes both apart now). Every dash is "-". The folded length may differ from the raw one: nothing compares
+// positions or lengths across the two.
+const ACCENTS = /[\p{Mn}\p{Me}]+/gu;
+// Letters whose stroke or ligature is no mark and does not decompose (check round 4-1, open issue of the fixer):
+// besides đ / Đ the eth Ð / ð, which converted Vietnamese text uses in place of Đ, and Ø, Ł, Ħ, Ŧ, Æ, Œ (an
+// e-mail address or a file name writes them as o, l, h, t, ae, oe). Small and capital forms, built by code.
+const UNDECOMPOSED = new Map([
+  [[0x110, 0x111, 0xd0, 0xf0], "D"], [[0xd8, 0xf8], "O"], [[0x141, 0x142], "L"], [[0x126, 0x127], "H"], [[0x166, 0x167], "T"], [[0xc6, 0xe6], "AE"], [[0x152, 0x153], "OE"]
+].flatMap(([codes, plain]) => codes.map((code) => [String.fromCharCode(code), plain])));
+const UNDECOMPOSED_LETTER = new RegExp(`[${[...UNDECOMPOSED.keys()].join("")}]`, "g");
+const SHARP_S = new RegExp(String.fromCharCode(0x1e9e), "g");
+const DASHES = new RegExp(`[\\p{Pd}${String.fromCharCode(0x2212)}]`, "gu");
+const foldCase = (text) => text.toUpperCase().normalize("NFKD").replace(ACCENTS, "").replace(UNDECOMPOSED_LETTER, (letter) => UNDECOMPOSED.get(letter)).replace(SHARP_S, "SS").toUpperCase().replace(DASHES, "-");
+/** What the search for copies compares: spaceless and folded (letter case, accents, widths, dashes). */
+const squashText = (text) => foldCase(spaceless(text));
 const OUTLINE_KEYS = ["Dest", "A", "First", "Next", "Prev", "Count"];
 /** Strings that are machinery, not text a reader meets: character collections, appearance programs, dates, ids. */
 const TECHNICAL_STRING_KEYS = new Set(["Registry", "Ordering", "DA", "DS", "CreationDate", "ModDate", "M", "NM", "ID"]);
+/** The name, the tooltip and the mapping name of a form field (place "form"): see repeatedText (M23). */
+const FIELD_NAME_KEYS = new Set(["T", "TU", "TM"]);
+
+// The search for copies (review 2, privacy#3). A copy elsewhere often holds only a PIECE of what a mark took:
+// a click on a line removes "Secret code: ZEBRA-7731-QUOKKA", the note beside it says "Note: ZEBRA-7731-QUOKKA",
+// a link ends in ".../client/ZEBRA-7731-QUOKKA". So the pieces of a removed run are looked for as well.
+const WORD_GAP = new RegExp(`[\\s${String.fromCharCode(0xa0, 0x200b, 0xfeff)}]+`);
+/** Leading and trailing characters of a part that are neither letter (with its accents) nor digit. */
+const OUTER_PUNCTUATION = /^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
+const HAS_DIGIT = /\p{N}/u;
+const HAS_OTHER = /[^\p{L}\p{M}\p{N}]/u;
+/** Whole removed runs that a string of the document may be a part of (the longest are kept). */
+const MAX_RUNS = 400;
+/** Runs and pieces looked for in every string and stream (measured: the search stays linear in the text). */
+const MAX_NEEDLES = 6000;
+/**
+ * The fewest characters a run or piece must keep after folding to be looked for (the length limits are counted
+ * on the text as written; a run of combining marks only folds to nothing and would match every string).
+ */
+const MIN_FOLDED = 3;
+/** What the review dialog may show of a copy: up to MAX_SAMPLES pieces per place, SAMPLE_LENGTH characters each. */
+const MAX_SAMPLES = 3;
+const SAMPLE_LENGTH = 40;
+
+/**
+ * The pieces of a removed run that are looked for on their own. Parts are the runs of characters between white
+ * space, without their outer punctuation.
+ *   words    a part of at least 6 characters that holds a digit or a character that is neither letter nor digit
+ *            (codes, numbers, dates, e-mail addresses), or a part of at least 10 characters
+ *   groups   2 or 3 neighbouring parts together, when they have at least 10 characters without the white space
+ *            (names: "Nguyễn Văn An")
+ * Returns { words, groups } in reading order, NFC, with single spaces.
+ */
+export function piecesOf(run) {
+  const parts = String(run ?? "").normalize("NFC").split(WORD_GAP).filter(Boolean);
+  const strip = (text) => text.replace(OUTER_PUNCTUATION, "");
+  const lengthOf = (text) => [...text.replace(WHITE_SPACE, "")].length;
+  const words = [];
+  const groups = [];
+  for (const part of parts) {
+    const word = strip(part);
+    const length = lengthOf(word);
+    if ((length >= 6 && (HAS_DIGIT.test(word) || HAS_OTHER.test(word))) || length >= 10) words.push(word);
+  }
+  for (const size of [2, 3]) {
+    for (let at = 0; at + size <= parts.length; at++) {
+      const group = strip(parts.slice(at, at + size).join(" "));
+      if (lengthOf(group) >= 10) groups.push(group);
+    }
+  }
+  return { words, groups };
+}
+
+/** A sample of document text for the review dialog: single spaces, at most SAMPLE_LENGTH characters. */
+function sampleOf(text) {
+  const plain = String(text).normalize("NFC").replace(WHITE_SPACE, " ").trim();
+  const chars = [...plain];
+  return chars.length > SAMPLE_LENGTH ? `${chars.slice(0, SAMPLE_LENGTH - 1).join("")}${String.fromCharCode(0x2026)}` : plain;
+}
+
+/**
+ * What the search compares a string of the document with: the removed runs of at least `minLength` characters
+ * and their pieces (piecesOf), all without white space, with composed accents and in folded letter case
+ * (squashText). A string repeats removed text when it contains a run or a piece, or (with `minLength`
+ * characters or more) is itself a part of a run. The lengths are counted on the text as written (spaceless):
+ * folding may lengthen it ("ß" is "SS"). A run or piece whose fold keeps fewer than MIN_FOLDED characters (a run
+ * of combining marks only folds to nothing) is not looked for (regression pass 4). The needles are found through
+ * their first characters, so a string costs about its length however many needles there are.
+ *   find(squashed, raw)   -> null, or up to MAX_SAMPLES samples (sampleOf) of what the string shares with the
+ *                            removed text; inside: false leaves out "is itself a part of a run" (streams)
+ */
+function removedTextFinder(removedStrings, minLength) {
+  const lengthOf = (text) => [...text].length;
+  const longEnough = (text) => lengthOf(spaceless(text)) >= minLength;
+  const texts = [...new Set((removedStrings || []).map((text) => String(text ?? "")))];
+  // (each removed run is folded once: a run can be the text of a whole page)
+  const folded = new Map(texts.map((text) => [text, squashText(text)]));
+  // (a run or piece whose fold keeps fewer than MIN_FOLDED characters, such as a run of combining marks only,
+  // is no needle: the empty needle would sit at the start of every string of the document)
+  const runs = [...new Set(texts.filter(longEnough).map((text) => folded.get(text)))].filter((run) => run.length >= MIN_FOLDED).sort((a, b) => b.length - a.length).slice(0, MAX_RUNS);
+  const needles = new Map(); // squashed -> sample
+  const add = (text) => {
+    if (needles.size >= MAX_NEEDLES || !longEnough(text)) return;
+    const squashed = folded.get(text) ?? squashText(text);
+    if (squashed.length < MIN_FOLDED) return;
+    if (!needles.has(squashed)) needles.set(squashed, sampleOf(text));
+  };
+  const ordered = texts.slice().sort((a, b) => folded.get(b).length - folded.get(a).length);
+  for (const text of ordered) add(text);
+  const pieces = ordered.map(piecesOf);
+  for (const { words } of pieces) words.forEach(add);
+  for (const { groups } of pieces) groups.forEach(add);
+  let anchor = Infinity;
+  for (const needle of needles.keys()) anchor = Math.min(anchor, needle.length, 6);
+  anchor = Math.max(anchor, MIN_FOLDED);
+  // (the longest needle of a bucket first: a sample that another one already shows is not shown again)
+  const index = new Map();
+  for (const needle of [...needles.keys()].sort((a, b) => b.length - a.length)) {
+    const key = needle.slice(0, anchor);
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(needle);
+  }
+  return {
+    empty: needles.size === 0,
+    find(squashed, raw, { inside = true } = {}) {
+      const found = [];
+      const shown = [];
+      if (inside && squashed.length >= MIN_FOLDED && (raw == null ? lengthOf(squashed) >= minLength : longEnough(raw)) && runs.some((run) => run.includes(squashed))) {
+        found.push(sampleOf(raw ?? squashed));
+        shown.push(squashed);
+      }
+      for (let at = 0; at + anchor <= squashed.length && found.length < MAX_SAMPLES; at++) {
+        const candidates = index.get(squashed.slice(at, at + anchor));
+        if (!candidates) continue;
+        for (const needle of candidates) {
+          if (found.length >= MAX_SAMPLES || !squashed.startsWith(needle, at) || shown.some((known) => known.includes(needle))) continue;
+          found.push(needles.get(needle));
+          shown.push(needle);
+        }
+      }
+      return found.length ? found : null;
+    }
+  };
+}
+
+/**
+ * The page (0-based) of every annotation of the pages, of its action, additional actions, popup and file
+ * specification: where a copy of removed text that hangs on one of them could be taken out by turning the page
+ * into a picture. Map<PDFDict, pageIndex>.
+ *   linkActions   (optional) a Set that receives the actions (/A and the values of /AA) of the LINK
+ *                 annotations: a SubmitForm action there leaves the file with the link, not with the form (M31.2)
+ */
+function annotationPages(pdfDoc, linkActions = null) {
+  const context = pdfDoc.context;
+  const pageOf = new Map();
+  let pages;
+  try {
+    pages = pdfDoc.getPages();
+  } catch {
+    return pageOf; // (a page tree the library cannot walk: no page is named, nothing is offered for it)
+  }
+  pages.forEach((page, pageIndex) => {
+    const annots = A.get(page.node, "Annots");
+    if (!A.isArray(annots)) return;
+    const give = (value) => {
+      const dict = A.resolve(context, value);
+      if (A.isDict(dict) && !pageOf.has(dict)) pageOf.set(dict, pageIndex);
+    };
+    for (let i = 0; i < annots.size(); i++) {
+      const annot = A.resolve(context, annots.get(i));
+      if (!A.isDict(annot)) continue;
+      give(annot);
+      for (const key of ["A", "Popup", "FS"]) give(A.getRaw(annot, key));
+      const more = A.get(annot, "AA");
+      if (A.isDict(more)) for (const value of more.values()) give(value);
+      if (linkActions && A.getName(annot, "Subtype") === "Link") {
+        const hung = [A.getRaw(annot, "A"), ...(A.isDict(more) ? more.values() : [])].map((value) => A.resolve(context, value));
+        for (const action of hung) if (A.isDict(action)) linkActions.add(action);
+      }
+    }
+  });
+  return pageOf;
+}
+
+const PERCENT_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * A link address with its %XX sequences decoded as UTF-8 (review 3, M14: "mailto:john.smith%40acme.com",
+ * "?name=Nguy%E1%BB%85n"). A sequence that does not decode (a byte that starts no character, a cut or
+ * overlong character, a surrogate) stays as it is, written; the characters around it still decode.
+ */
+function percentDecoded(text) {
+  if (!text.includes("%")) return text;
+  return text.replace(PERCENT_RUN, (run) => {
+    const bytes = run.slice(1).split("%").map((hex) => parseInt(hex, 16));
+    let out = "";
+    let at = 0;
+    while (at < bytes.length) {
+      const lead = bytes[at];
+      const size = lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+      if (size && at + size <= bytes.length) {
+        try {
+          out += STRICT_UTF8.decode(Uint8Array.from(bytes.slice(at, at + size)));
+          at += size;
+          continue;
+        } catch {
+          /* not a character: the lead byte stays written */
+        }
+      }
+      out += run.slice(at * 3, at * 3 + 3);
+      at++;
+    }
+    return out;
+  });
+}
+
+/** How often a text is percent-decoded at most (an address wrapped by a tracking service is encoded twice). */
+const MAX_DECODINGS = 3;
+
+/**
+ * The percent-decoded forms of a text (round 4, M22.2: wherever it stands, not only in a link): decoded again
+ * while that changes it, up to MAX_DECODINGS times ("mailto%3Ajohn.smith%2540acme.com" -> "...%40..." ->
+ * "...@..."). A web address (`web`, regression pass 3) whose query (after "?") writes a space as "+", as web
+ * forms do, is also read with those "+" as spaces before the decoding (so an encoded "%2B" stays a plus):
+ * "?name=Nguyen+Van+An" repeats a removed "Nguyen Van An".
+ */
+function decodedForms(text, web) {
+  /**
+   * The query of a web address with its "+" read as spaces, or null (no such query, or no "+" in it). `inner`:
+   * only the query of an address that a decoding brought out (after the SECOND "?": "?u=https://crm/?name=A+B");
+   * a "+" a decoding made in the address's own query was "%2B", a plus the writer meant (regression pass 3).
+   */
+  const plusAsSpace = (value, inner = false) => {
+    let query = web ? value.indexOf("?") : -1;
+    if (inner && query >= 0) query = value.indexOf("?", query + 1);
+    return query >= 0 && value.includes("+", query) ? value.slice(0, query) + value.slice(query).replace(/\+/g, " ") : null;
+  };
+  const forms = [];
+  const seen = new Set([text]);
+  const add = (value) => {
+    if (seen.has(value)) return false;
+    seen.add(value);
+    forms.push(value);
+    return true;
+  };
+  const decodeFrom = (start, rounds) => {
+    let current = start;
+    for (let round = 0; round < rounds && current.includes("%"); round++) {
+      const next = percentDecoded(current);
+      if (next === current) break;
+      add(next);
+      // a "+" that appears only after a decoding (an address inside the query of a tracking link) is a space of
+      // that inner query too (check round 4-1, open issue of the fixer); its form is decoded on with the rounds left
+      const inner = plusAsSpace(next, true);
+      if (inner !== null && add(inner)) decodeFrom(inner, rounds - round - 1);
+      current = next;
+    }
+  };
+  const first = plusAsSpace(text);
+  decodeFrom(text, MAX_DECODINGS);
+  if (first !== null) {
+    add(first);
+    decodeFrom(first, MAX_DECODINGS);
+  }
+  return forms;
+}
+
+// Markup (round 4, M22.3): rich text (/RC), XFA and XMP write text between tags and with character entities
+// ("Nguy&#7877;n", "<span>Nguyễn</span> Văn An", "A&amp;B").
+const CDATA = /<!\[CDATA\[([\s\S]*?)\]\]>/g;
+const MARKUP = /<!--[\s\S]*?-->|<[?!/]?[A-Za-z_][^<>]*>/g;
+const ENTITY = /&(?:#([0-9]{1,7})|#[xX]([0-9A-Fa-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g;
+const NAMED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: String.fromCharCode(0xa0) };
+const decodeEntities = (text) => text.replace(ENTITY, (whole, decimal, hex, name) => {
+  if (name) return NAMED_ENTITIES[name];
+  const code = decimal ? Number(decimal) : parseInt(hex, 16);
+  return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+});
+
+/**
+ * The forms of a text that holds markup: with its character entities decoded (a value written as an attribute
+ * stays inside its tag), and without its tags and comments as well (a name split by a <span>), the text of a
+ * CDATA section kept as it is. [] for a text without "<" or "&".
+ */
+function markupForms(text) {
+  if (!text.includes("<") && !text.includes("&")) return [];
+  let bare = "";
+  let at = 0;
+  for (const section of text.matchAll(CDATA)) {
+    bare += decodeEntities(text.slice(at, section.index).replace(MARKUP, "")) + section[1];
+    at = section.index + section[0].length;
+  }
+  bare += decodeEntities(text.slice(at).replace(MARKUP, ""));
+  return [decodeEntities(text), bare];
+}
+
+/**
+ * The other forms a string or text stream is compared in when it repeats nothing as written: without its
+ * markup (markupForms) and percent-decoded (decodedForms), each of them; `web`: it is a web address.
+ */
+function otherForms(text, web) {
+  const forms = new Set();
+  for (const base of [text, ...markupForms(text)]) {
+    forms.add(base);
+    for (const form of decodedForms(base, web)) forms.add(form);
+  }
+  forms.delete(text);
+  return forms;
+}
+
+/**
+ * Whether a string is a web address: the address of a link (place "link"), the address a form is sent to
+ * (a SubmitForm action's /F, as a string or a URL file specification) or the base of the document's relative
+ * links (/URI /Base of the catalog). A file on disk (a file specification without /FS /URL) is not one.
+ */
+function isWebAddress(owner, key, where, linkBase) {
+  if (where === "link") return true;
+  if (key === "F") return A.getName(owner, "FS") === "URL" || A.getName(owner, "S") === "SubmitForm";
+  return key === "Base" && owner === linkBase;
+}
 
 /** Which part of the document a string value belongs to, by the dictionary and the key that hold it. */
 function placeOfString(dict, key, infoDict) {
   if (dict === infoDict) return "metadata";
+  // where a form is sent (round 4, M25; a file specification there: repeatedText)
+  if (key === "F" && A.getName(dict, "S") === "SubmitForm") return "form";
   const type = A.getName(dict, "Type");
   if (type === "StructElem" || type === "StructTreeRoot") return "structure";
   if (type === "Filespec" || dict.has(A.N("EF"))) return "attachment";
@@ -800,6 +1152,9 @@ function placeOfString(dict, key, infoDict) {
   if (key === "T" && (dict.has(A.N("FT")) || dict.has(A.N("Kids")) || A.getName(dict, "Subtype") === "Widget")) return "form";
   if (["Contents", "RC", "Subj", "T"].includes(key) && (type === "Annot" || dict.has(A.N("Rect")))) return "annotation";
   if (["ActualText", "Alt", "E"].includes(key)) return "structure";
+  // the address of a link (a URI action, on a link annotation or anywhere else; also an action that names no
+  // /S but holds the address: some viewers follow it, and the link it hangs on is what can be taken out)
+  if (key === "URI" && (A.getName(dict, "S") === "URI" || !dict.has(A.N("S")))) return "link";
   return "other";
 }
 
@@ -936,28 +1291,39 @@ export function countEmbeddedFiles(pdfDoc) {
 }
 
 /**
- * The places of a document that repeat text which a mark removed from a page: [{ where, owner, key }] for a
- * string value (the dictionary and the key it hangs on) and [{ where }] for a stream that is text (an XMP
- * packet, an attached file, a script, an XFA packet: textStreams()).
+ * The places of a document that repeat text which a mark removed from a page: [{ where, owner, key, page,
+ * samples }] for a string value (the dictionary and the key it hangs on; page: the 0-based page of the
+ * annotation it belongs to, null when it belongs to none) and [{ where, samples }] for a stream that is text
+ * (an XMP packet, an attached file, a script, an XFA packet: textStreams()). samples: what the place shares
+ * with the removed text (removedTextFinder): document text, for the review dialog only.
  *   removedStrings   the text of the runs of glyphs that were removed (verifyRedaction.removedText())
  *   minLength        shorter strings are not looked for (a removed "of" proves nothing about a title)
- * A string of the document counts when it contains a removed string or is contained in one (white space and
- * the composition of accents do not matter). In the STRUCTURE TREE a shorter removed string (two characters
- * or more) counts as well when a word of the tree is exactly that string: nobody can see or edit those words,
- * and the alternative text of a figure that IS the removed number must not survive because it is short.
+ * A string of the document counts when it contains a removed string or a piece of one (piecesOf), or is
+ * contained in one (squashText: white space, accents, letter case, widths and dashes do not matter; a text
+ * counts in its decoded forms and without its markup too: otherForms). The name, tooltip and mapping name of
+ * a form field (FIELD_NAME_KEYS) count only when they contain one. In the STRUCTURE TREE a shorter
+ * removed string (two characters or more) counts as well when a word of the tree is exactly that string:
+ * nobody can see or edit those words, and the alternative text of a figure that IS the removed number must
+ * not survive because it is short.
  */
 function repeatedText(pdfDoc, removedStrings, minLength) {
   const context = pdfDoc.context;
-  const lengthOf = (text) => [...text].length;
-  const squashed = [...new Set(removedStrings.map(squashText))];
-  const needles = squashed.filter((text) => lengthOf(text) >= minLength).sort((a, b) => b.length - a.length).slice(0, 400);
-  const shortNeedles = new Set(squashed.filter((text) => lengthOf(text) >= 2 && lengthOf(text) < minLength));
+  const lengthOf = (text) => [...spaceless(text)].length;
+  const finder = removedTextFinder(removedStrings, minLength);
+  const shortNeedles = new Set(removedStrings.filter((text) => lengthOf(text) >= 2 && lengthOf(text) < minLength).map(squashText).filter(Boolean));
   const places = [];
-  if (!needles.length && !shortNeedles.size) return places;
-  const repeats = (text) => lengthOf(text) >= minLength && needles.some((needle) => text.includes(needle) || needle.includes(text));
+  if (finder.empty && !shortNeedles.size) return places;
   const infoDict = A.resolve(context, context.trailerInfo.Info);
-  const structure = shortNeedles.size || needles.length ? structureDictionaries(pdfDoc) : new Set();
+  const structure = structureDictionaries(pdfDoc);
   const fileNames = embeddedFileNameNodes(pdfDoc);
+  const linkActions = new Set();
+  const pageOf = annotationPages(pdfDoc, linkActions);
+  const linkBase = A.get(pdfDoc.catalog, "URI");
+  /**
+   * File specifications of where a form is sent (the /F of a SubmitForm action), with the action: places of the
+   * form (M25), or of the link when the action hangs on a link annotation (M31.2). Map<spec, action>.
+   */
+  const submitSpecs = new Map();
   for (const [, object] of context.enumerateIndirectObjects()) {
     // every string of the object, with the dictionary and the key it hangs on ([value, owner, key, in the tree])
     const top = object instanceof PDFStream ? object.dict : object;
@@ -966,24 +1332,61 @@ function repeatedText(pdfDoc, removedStrings, minLength) {
       const [value, owner, key, inTree] = stack.pop();
       if (A.isString(value)) {
         if (!owner || TECHNICAL_STRING_KEYS.has(key)) continue;
-        const text = squashText(decodeString(value));
+        const raw = decodeString(value);
+        const text = squashText(raw);
         const where = inTree ? "structure" : fileNames.has(owner) && key === "Names" ? "attachment" : placeOfString(owner, key, infoDict);
-        if (repeats(text) || (where === "structure" && shortNeedles.has(text))) places.push({ where, owner, key });
+        // the name, tooltip and mapping name of a form field count only when they CONTAIN removed text (round
+        // 4, M23): a field named "fullName" beside the label "Full name:" of a removed line is no copy of it
+        const inside = !(where === "form" && FIELD_NAME_KEYS.has(key));
+        let samples = finder.empty ? null : finder.find(text, raw, { inside });
+        if (!samples && !finder.empty) {
+          for (const form of otherForms(raw, isWebAddress(owner, key, where, linkBase))) {
+            samples = finder.find(squashText(form), form, { inside });
+            if (samples) break;
+          }
+        }
+        if (samples || (where === "structure" && shortNeedles.has(text))) places.push({ where, owner, key, page: pageOf.has(owner) ? pageOf.get(owner) : null, samples: samples || [sampleOf(raw)] });
       } else if (value instanceof PDFDict) {
         const within = inTree || structure.has(value);
+        if (A.getName(value, "S") === "SubmitForm") {
+          const spec = A.get(value, "F");
+          // (a specification that a link's action names as well stays with the link: leaving the form out
+          // would leave it there)
+          if (A.isDict(spec) && (!submitSpecs.has(spec) || linkActions.has(value))) submitSpecs.set(spec, value);
+        }
         for (const [name, child] of value.entries()) stack.push([child, value, name.decodeText(), within]);
       } else if (value instanceof PDFArray) {
         for (let i = 0; i < value.size(); i++) stack.push([value.get(i), owner, key, inTree]);
       }
     }
   }
-  if (needles.length) {
+  for (const place of places) {
+    if (place.where === "structure") continue;
+    // where a form is sent: a place of the form, unless the action hangs on a LINK annotation. Leaving the form
+    // out does not take a link out of its page; turning the page into a picture does, as for the other links
+    // (M31.2). The page is the link's, also for a file specification the action names.
+    const action = submitSpecs.get(place.owner) || (place.key === "F" && A.getName(place.owner, "S") === "SubmitForm" ? place.owner : null);
+    if (!action) continue;
+    if (linkActions.has(action)) {
+      place.where = "link";
+      if (!Number.isInteger(place.page) && pageOf.has(action)) place.page = pageOf.get(action);
+    } else place.where = "form";
+  }
+  if (!finder.empty) {
     for (const [stream, where] of textStreams(pdfDoc)) {
       try {
         const bytes = A.streamBytes(stream);
         if (bytes.length > MAX_SEARCHED_STREAM) continue;
-        const text = squashText(decodeTextBytes(bytes));
-        if (needles.some((needle) => text.includes(needle))) places.push({ where });
+        const text = decodeTextBytes(bytes);
+        let samples = finder.find(squashText(text), null, { inside: false });
+        // (an XMP or XFA packet without its markup, a script with its %XX sequences decoded: M22.2, M22.3)
+        if (!samples) {
+          for (const form of otherForms(text, false)) {
+            samples = finder.find(squashText(form), null, { inside: false });
+            if (samples) break;
+          }
+        }
+        if (samples) places.push({ where, page: pageOf.has(stream.dict) ? pageOf.get(stream.dict) : null, samples });
       } catch {
         /* a stream that cannot be decoded repeats nothing this search could find (attachments are reported apart) */
       }
@@ -1017,15 +1420,29 @@ export function stripStructureWords(pdfDoc, removedStrings, { minLength = 6 } = 
  * tooltips and values of form fields and XFA packets ("form"), texts of annotations ("annotation"), attached
  * files and their names ("attachment": only files that are plain text can be searched), words of the
  * structure tree ("structure": none after stripStructureWords()) and any other string object or script
- * ("other"). The engine does not delete these (they are not under a mark, and the document's bookmarks and
- * properties are not its to rewrite): it reports them, so that the caller can.
+ * ("other"), link addresses ("link": URI actions, and the address a SubmitForm action of a link annotation sends
+ * the form to: M31.2). The engine does not delete these (they are not under a
+ * mark, and the document's bookmarks and properties are not its to rewrite): it reports them, so that the
+ * caller can.
  *   removedStrings, minLength   as for repeatedText()
- * Returns [{ where, count }], sorted by `where`; never the text itself.
+ * Returns [{ where, count, pageNumbers }], sorted by `where`. pageNumbers: the 1-based pages whose annotations
+ * (a comment, a link, a form widget ...) hold places of the row; a page that becomes a picture loses them.
+ * The text itself is never in a row's own enumerable properties: each row carries the property `samples`
+ * (up to three pieces of what the places share with the removed text, 40 characters each), which is NOT
+ * enumerable, so that it does not travel with a copy, a log or JSON of the row: it is for the review dialog.
  */
 export function findTextElsewhere(pdfDoc, removedStrings, { minLength = 6 } = {}) {
-  const counts = new Map();
-  for (const place of repeatedText(pdfDoc, removedStrings, minLength)) counts.set(place.where, (counts.get(place.where) || 0) + 1);
-  return [...counts].map(([where, n]) => ({ where, count: n })).sort((a, b) => a.where.localeCompare(b.where));
+  const rows = new Map();
+  for (const place of repeatedText(pdfDoc, removedStrings, minLength)) {
+    if (!rows.has(place.where)) rows.set(place.where, { count: 0, pages: new Set(), samples: [] });
+    const row = rows.get(place.where);
+    row.count++;
+    if (Number.isInteger(place.page)) row.pages.add(place.page + 1);
+    for (const sample of place.samples || []) if (row.samples.length < MAX_SAMPLES && !row.samples.includes(sample)) row.samples.push(sample);
+  }
+  return [...rows]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([where, row]) => Object.defineProperty({ where, count: row.count, pageNumbers: [...row.pages].sort((a, b) => a - b) }, "samples", { value: Object.freeze(row.samples), enumerable: false }));
 }
 
 // ---------------------------------------------------------------- garbage collection

@@ -72,6 +72,8 @@ function perPage(lists, pageCount, what) {
  *        and lifts their children one level
  * @param {boolean} [options.keepForms]  default true
  * @param {boolean} [options.keepAttachments]  default false
+ * @param {boolean} [options.keepEsignMarker]  default true: the marker of an e-signed source stays in the copy
+ *        (docSettings.js writeInfo says why); false for the document E-sign signs (its flow decides what it follows)
  * @param {AbortSignal} [options.signal]
  * @param {(fraction: number, stageCode: string) => void} [options.onProgress]
  * @returns {Promise<{ bytes: Uint8Array, report: object }>}
@@ -94,6 +96,7 @@ export async function assembleDocument(job, options = {}) {
     dropOrphanBookmarks: options.dropOrphanBookmarks === true,
     forms: options.keepForms !== false,
     attachments: options.keepAttachments === true,
+    esignMarker: options.keepEsignMarker !== false,
     producer: options.producer,
     // the job carries its own clock (model/schema.js ExportJob.now): the same job gives the same file
     now: isDate(options.now) ? options.now : isDate(job.now) ? job.now : undefined,

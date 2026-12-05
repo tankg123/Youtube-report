@@ -5,7 +5,7 @@ import { isMark } from "../model/schema.js";
 import TextEditor from "../text/TextEditor.jsx";
 import { NEW_ID } from "../tools/interaction.js";
 import { useEditor } from "../ui/editorHooks.js";
-import { HANDLE_HIT, outlineOf, polygonPath, quadToPixels, selectionLayout, userRectToPixels } from "./geometry.js";
+import { HANDLE_HIT, coverPixelBox, outlineOf, polygonPath, quadToPixels, selectionLayout } from "./geometry.js";
 import { MarkReach } from "./MarkReach.jsx";
 import { MarkView, ObjectView } from "./ObjectView.jsx";
 import { GHOST_ID } from "./preview.js";
@@ -137,9 +137,13 @@ function EditorHost({ object, view, editor }) {
   );
 }
 
-/** The original line of a replaced text, covered on screen as the export covers or removes it. */
+/**
+ * The original line of a replaced text, covered on screen as the export covers or removes it: a little past the
+ * line's box, where round letters and the canvas's anti-aliasing reach (overlay/geometry.js coverPixelBox).
+ */
 function Cover({ object, page, view }) {
-  const [left, top, right, bottom] = userRectToPixels(page, object.replaces.rect, view.scale);
+  const devicePixel = 1 / (typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1);
+  const [left, top, right, bottom] = coverPixelBox(page, object.replaces.rect, view.scale, devicePixel);
   return <div className="pdfx-ov-cover" data-cover-of={object.id} style={{ left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`, backgroundColor: object.replaces.cover || "#ffffff" }} />;
 }
 

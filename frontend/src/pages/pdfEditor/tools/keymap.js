@@ -157,6 +157,13 @@ export const OVERRIDDEN_BROWSER = Object.freeze({
   "End": "last page (only while the page area has focus)"
 });
 
+// The only combinations that reach the dispatcher while an input method composes a word: the three ways out of
+// the document. Their browser dialogs ("save page", print, open a file) must not come up in the middle of a
+// word, and the editor's own command settles the composed text first. Everything else waits for the input
+// method, also the other keys of OVERRIDDEN_BROWSER: a search field that takes the keyboard, a zoom step or
+// an underline in the middle of a composed word would disturb it.
+export const COMPOSITION_COMBOS = Object.freeze(["Ctrl+S", "Ctrl+P", "Ctrl+O"]);
+
 // Keys that produce a character on their own with the Telex input method (Unikey, EVKey, the built-in
 // Windows Vietnamese Telex keyboard): w, [ and ] become letters with a horn. Never use them as single keys.
 export const TELEX_STANDALONE_KEYS = Object.freeze(["W", "[", "]"]);
@@ -201,9 +208,26 @@ export function findConflicts(shortcuts = SHORTCUTS) {
  * Turns a KeyboardEvent (or an object like one) into a normalised combo, or null when it must be ignored:
  * a modifier on its own, a key typed through an input method (isComposing, keyCode 229, "Process", "Dead")
  * or with AltGr (that is how many layouts type characters).
+ *
+ * While an input method composes, the keys belong to it, with one exception: Ctrl+S, Ctrl+P and Ctrl+O
+ * (COMPOSITION_COMBOS) when the input method did NOT take the key (it arrives as itself, not as "Process").
+ * A Telex user who presses Ctrl+S in the middle of a word gets the document with that word (the text box is
+ * committed first, what is being composed included), not the browser's "save page" dialog and not silence.
  */
 export function comboFromEvent(event, { mac = false } = {}) {
-  if (!event || event.isComposing || event.keyCode === 229 || event.key === "Process" || event.key === "Dead") return null;
+  const combo = pressedCombo(event, { mac });
+  if (combo && event.isComposing && !COMPOSITION_COMBOS.includes(combo)) return null;
+  return combo;
+}
+
+/**
+ * The combination that was pressed, whether an input method composes or not (null as in comboFromEvent() for a
+ * modifier on its own, a key the input method took, AltGr). Not for running commands: comboFromEvent() decides
+ * that. For the one question the shell asks about every key: is this a combination the editor took over from
+ * the browser (overridesBrowser)? Then the browser must not act on it either, also while a word is composed.
+ */
+export function pressedCombo(event, { mac = false } = {}) {
+  if (!event || event.keyCode === 229 || event.key === "Process" || event.key === "Dead") return null;
   let key = event.key === " " ? "Space" : event.key;
   if (typeof key !== "string" || !key) return null;
   if (["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(key)) return null;

@@ -86,8 +86,12 @@ export const WARNING_CODES = Object.freeze({
   /** Pages of this source were removed, and for `pages` kept pages it could not be PROVEN that nothing of a
    *  removed page travels with them: such a page still reaches a resource dictionary of a removed page, or its
    *  content cannot be read while its own dictionary names an object that a removed page names too, or it
-   *  reaches an object the writer cannot parse. Pictures or text of removed pages may remain in the file. */
-  EXPORT_RESOURCES_NOT_PRUNED: ["source", "pages"],
+   *  reaches an object the writer cannot parse. Pictures or text of removed pages may remain in the file.
+   *  pageIndexes: the 0-based OUTPUT pages that show those kept pages (turned into pictures, they no longer
+   *  carry anything of the source); certain: true when the source holds no object the writer cannot parse,
+   *  so that every one of those pages was found to REACH something a removed page names (the data is in the
+   *  file), false when an unreadable object may be all there is. */
+  EXPORT_RESOURCES_NOT_PRUNED: ["source", "pages", "pageIndexes", "certain"],
   /** The content of a page cannot be read: what is drawn on it may land in the wrong place. */
   EXPORT_PAGE_CONTENT_UNREADABLE: ["page"],
   /** An object lies under an annotation of the source page (a comment, a form field, a stamp ...), which every

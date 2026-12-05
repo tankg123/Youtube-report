@@ -228,6 +228,46 @@ test("hybrid-reference files: the classic table comes first, the stream named by
   await expectInconsistent(streamWins, "a plain definition behind the object stream");
 });
 
+test("a name the library reads as another name: /Co#236Etents is Contents for the writer and Co#6Etents for the viewer (check 5-2, own-3)", async () => {
+  // The library decodes the escapes of a name twice (the second time for upper-case digits only), a viewer once.
+  // Before check 5-2 the source check compared positions only, accepted these files, and signPdf (which writes the
+  // page again to add its widget) and every export wrote the HIDDEN content the viewer never showed.
+  const hidden = { num: 6, body: content(HIDDEN) };
+  const collide = rawPdfWithTable(onePage([hidden], "/Co#236Etents 6 0 R"));
+  assert.deepEqual(await extractText(collide), [SHOWN], "the viewer draws /Contents");
+  assert.equal(await writerAlone(collide), HIDDEN, "the library takes the later key for /Contents");
+  await expectInconsistent(collide, "/Contents and /Co#236Etents in one page");
+
+  // no collision: the viewer sees no content at all, the writer the hidden one
+  const page = { num: 4, body: rawPage(5).replace("/Contents 5 0 R", "/Co#236Etents 6 0 R") };
+  const alone = rawPdfWithTable([...skeleton([4]), page, { num: 5, body: content(SHOWN) }, hidden]);
+  assert.deepEqual(await extractText(alone), [""]);
+  assert.equal(await writerAlone(alone), HIDDEN);
+  await expectInconsistent(alone, "only /Co#236Etents");
+
+  // the same page inside an object stream (parsed by a parser of its own)
+  const packed = rawPdfWithObjectStreams({
+    plain: [{ num: 1, body: "<< /Type /Catalog /Pages 2 0 R >>" }, { num: 5, body: content(SHOWN) }, hidden],
+    packed: [{ num: 10, members: [{ num: 2, body: "<< /Type /Pages /Kids [4 0 R] /Count 1 >>" }, { num: 3, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" }, { num: 4, body: rawPage(5, { extra: "/Co#236Etents 6 0 R" }) }] }]
+  });
+  assert.deepEqual(await extractText(packed), [SHOWN]);
+  await expectInconsistent(packed, "in an object stream");
+
+  // a key of a resource map: /F#2331 is F1 for the writer, F#31 for the viewer
+  const fonts = rawPdfWithTable([...skeleton([4]), { num: 4, body: rawPage(5).replace("/F1 3 0 R", "/F#2331 3 0 R") }, { num: 5, body: content(SHOWN) }]);
+  await expectInconsistent(fonts, "a font name");
+  // a name outside every object (the trailer)
+  await expectInconsistent(rawPdfWithTable(onePage(), { trailerExtra: " /X#2331 true" }), "a trailer key");
+
+  // honest: escapes both read alike stay accepted (# followed by no hexadecimal digit, lower-case digits, a space)
+  for (const [label, extra] of [["/Na#23me", "/Na#23me 1"], ["/X#23ab", "/X#23ab 2"], ["/A#20B", "/A#20B 3"], ["/Lab#2Fel", "/Lab#2Fel /Ok"]]) {
+    await expectSameAsViewer(rawPdfWithTable(onePage([], extra)), `honest name ${label}`);
+  }
+  // a load of somebody else meanwhile is not traced (the hook on the parser is gone again: see the test below)
+  const plainDoc = await PDFDocument.load(collide, { updateMetadata: false });
+  assert.equal(String(plainDoc.getPage(0).node.get(PDFName.of("Contents"))), "6 0 R", "a load of somebody else is not traced");
+});
+
 test("an encrypted source: the same check works on the decrypted parse", async () => {
   const encrypted = await buildEncryptedFixture({ userPassword: "user123", useObjectStreams: false });
   const source = { password: "user123" };
@@ -474,16 +514,22 @@ test("the library's parser is traced only while this engine loads: its factory i
   // if this fails after an upgrade of the library, robust.js traceParser() needs another way to learn where a
   // definition was read: until then loadForEdit() refuses every file (it never skips the check)
   const factory = PDFParser.forBytesWithOptions;
+  // (check 5-2) the name reader of the object parser is wrapped too, on the prototype: object streams have parsers of their own
+  const parseName = pdfLib.PDFObjectParser.prototype.parseName;
   assert.equal(typeof factory, "function");
+  assert.equal(typeof parseName, "function");
   assert.equal(typeof PDFParser.prototype.parseIndirectObjectHeader, "function");
   assert.equal(typeof PDFParser.prototype.parseDocument, "function");
   const bytes = rawPdfWithTable(onePage());
   const loads = [loadForEdit(bytes), loadForEdit(bytes), loadForEdit(rawPdfWithTable(onePage(), { junk: "x\n" }))];
   assert.notEqual(PDFParser.forBytesWithOptions, factory, "wrapped while loads run");
+  assert.notEqual(pdfLib.PDFObjectParser.prototype.parseName, parseName, "names traced while loads run");
   const other = await PDFDocument.load(rawPdfWithTable(onePage()), { updateMetadata: false });
   assert.equal(Object.prototype.hasOwnProperty.call(other.context, "assign"), false, "a load of somebody else is not traced");
   await Promise.all(loads);
   assert.equal(PDFParser.forBytesWithOptions, factory);
+  assert.equal(pdfLib.PDFObjectParser.prototype.parseName, parseName);
   await assert.rejects(() => loadForEdit(bytesOf("%PDF-1.7\nnothing")), (error) => error.code === "EXPORT_SOURCE_DAMAGED" || error.code === "EXPORT_SOURCE_INCONSISTENT");
   assert.equal(PDFParser.forBytesWithOptions, factory);
+  assert.equal(pdfLib.PDFObjectParser.prototype.parseName, parseName);
 });

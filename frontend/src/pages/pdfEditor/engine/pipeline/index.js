@@ -22,6 +22,8 @@
 //                              (a stage without work is skipped; (1, "PIPELINE_STAGE_CHECK") comes only on
 //                              success; what the listener throws is ignored)
 //            keepOutline       default true          keepForms   default true          keepAttachments   default false
+//            keepEsignMarker   default true: the marker of an e-signed source (/ESignDocumentId) stays in the copy
+//                              (export docSettings.js writeInfo); E-sign's build of the document it signs says false
 //            dropOrphanBookmarks   handed to the export engine as it is: bookmarks whose own page was removed
 //                              are taken out instead of kept for their children (the answer to the warning
 //                              EXPORT_OUTLINE_RETARGETED)
@@ -36,13 +38,28 @@
 //                              the page rows of the report then say.
 //            redactPath        "hybrid" (default) | "raster" (every page with a redact / pixelate / blur mark
 //                              becomes a picture)
-//            rasterPages       number[] (default []): 0-based OUTPUT page indices that become pictures when the
-//                              marks are applied, with or without marks of their own: the answer to
-//                              report.redaction.fontsNotCleaned (every page that shows text with such a font
-//                              has to become a picture before the font can leave the file). They go to the
-//                              redaction engine as env.rasterPages; without any mark in the job nothing is
-//                              redacted and the option does nothing. A listed page that is not a picture
-//                              afterwards would be named in report.redaction.rasterPagesNotApplied.
+//            rasterPages       number[] (default []): 0-based OUTPUT page indices that become pictures, with or
+//                              without marks of their own: the answer to report.redaction.fontsNotCleaned (every
+//                              page that shows text with such a font has to become a picture before the font can
+//                              leave the file), to copies of removed text in comments and link addresses
+//                              (report.redaction.elsewhere[].pageIndexes) and to data of removed pages that kept
+//                              pages still reach (EXPORT_RESOURCES_NOT_PRUNED params.pageIndexes: that warning
+//                              is left out when every page it names became a picture). They go to the redaction
+//                              engine as env.rasterPages, also in a job without any mark (stage B then runs for
+//                              them alone and report.redaction is filled; usedRedaction stays false). A listed
+//                              page that is not a picture afterwards would be named in
+//                              report.redaction.rasterPagesNotApplied.
+//            allowRaster       default true. false: NO page may become a picture, because the caller knows that
+//                              pdf.js cannot be trusted to draw every page completely here (the runtime folder
+//                              with its character maps, fonts and image decoders is not reachable: a picture
+//                              of a page could lack text or pictures and nobody would notice). The redaction
+//                              engine then runs with its path "precise": a mark that can be applied and
+//                              verified precisely still is; a job that needs a picture of a page (redactPath
+//                              "raster", rasterPages, a mark over a picture or over text the engine cannot
+//                              measure, eraseFallback "redact" for a line that cannot be erased) ends with
+//                              PIPELINE_RASTER_UNAVAILABLE and returns nothing. A replaced line that cannot be
+//                              erased is covered as always (it never needs a picture). Without marks it only
+//                              refuses rasterPages.
 //            producer, now, idSeed    the document information and the trailer /ID of the new file (now defaults
 //                              to job.now, then to the clock); random: () => [0, 1), the noise of mosaics
 //                              without a seed (a blur mark of the store carries its own: marks[].seed goes to
@@ -62,8 +79,13 @@
 //                                                      objectId are the mark's; fallback "redact" = a replaced
 //                                                      line that was removed like a redaction (eraseFallback)
 //                coveredObjectIds: string[],           text boxes whose original line is only covered
-//                elsewhere: [{ where, count }],        removed text that is repeated outside page content (the
-//                                                      REDACT_TEXT_ELSEWHERE warnings, one row per place)
+//                elsewhere: [{ where, count, pageIndexes? }],   removed text (or a piece of it) that is repeated
+//                                                      outside page content (the REDACT_TEXT_ELSEWHERE warnings, one
+//                                                      row per place); pageIndexes only where the engine named the
+//                                                      pages whose annotations hold the places (comments, links,
+//                                                      fields). Each row has the NON-enumerable property `samples`:
+//                                                      what the places share with the removed text, for the review
+//                                                      dialog only (never in a copy, a log or JSON of the report)
 //                fontsNotCleaned: [{ font, pageIndexes, reason }],   fonts that still hold letter shapes of
 //                                                      removed text, as the redaction engine reports them ([]
 //                                                      when its report has none; reason = its token such as
@@ -85,6 +107,7 @@
 //            PIPELINE_JOB_INVALID { reason, page, source, objectId, problems }   before any work starts
 //            PIPELINE_ENV_INVALID { missing }
 //            PIPELINE_SELF_CHECK_FAILED { check, page }                         see selfCheck.js
+//            PIPELINE_RASTER_UNAVAILABLE { page }                               options.allowRaster was false
 //            Nothing is returned then: unverified bytes never leave the pipeline.
 //
 // Page indices of job.marks are OUTPUT page indices (the pages of job.pages), their rectangles are in the

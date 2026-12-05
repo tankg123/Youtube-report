@@ -1,11 +1,12 @@
 import { Fragment } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, BadgeCheck, ChevronLeft, ChevronRight, Eye, RefreshCw, ShieldAlert, ShieldCheck, Undo2, Unlock, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, BadgeCheck, ChevronLeft, ChevronRight, Eye, RefreshCw, ShieldAlert, ShieldCheck, Undo2, Unlock } from "lucide-react";
 import { useI18n } from "../../context/I18nContext";
 import { tk } from "../../i18n/index.js";
 import { Button, IconButton } from "../assetDelivery/shared";
 import { cx, formatDateTime, truncate } from "../assetDelivery/utils";
 import { RELEASABLE_STATUSES, RELEASE_UNKNOWN_STATUS } from "./constants";
 import { AssetSummary, BlockedHint, ClaimStatusBadge, MonoId, ReleaseButton, ToneBadge, VideoSummary } from "./shared";
+import ThirdPartyUploadsCell from "./ThirdPartyUploadsCell";
 import {
   claimKey,
   confirmBlockReason,
@@ -32,6 +33,7 @@ const COLUMNS = [
   { key: "origin", label: tk("Origin") },
   { key: "created", label: tk("Created"), sortKey: "created" },
   { key: "modified", label: tk("Modified"), sortKey: "modified" },
+  { key: "uploads", label: tk("Third-party uploads") },
   { key: "actions", label: tk("Actions"), className: "text-right" }
 ];
 
@@ -69,17 +71,7 @@ function HeaderCell({ column, sort, onSort }) {
   );
 }
 
-function ThirdPartyUploadsButton({ video, onOpen, disabled }) {
-  const { t } = useI18n();
-  if (!video.video_id || !onOpen) return null;
-  return (
-    <Button size="sm" variant="secondary" icon={Upload} disabled={disabled} onClick={() => onOpen(video)}>
-      {t("Third-party uploads")}
-    </Button>
-  );
-}
-
-function ClaimRow({ claim, grouped, selected, busy, rechecking, activating, onToggle, onOpenDetail, onOpenThirdPartyUploads, onRelease, onRecheck, onReinstate, onConfirm }) {
+function ClaimRow({ claim, grouped, selected, busy, rechecking, activating, onToggle, onOpenDetail, onOpenThirdPartyUploads, uploads, onRelease, onRecheck, onReinstate, onConfirm }) {
   const { t, tm } = useI18n();
   const releasable = isReleasable(claim);
   const reason = releaseBlockReason(claim);
@@ -122,9 +114,6 @@ function ClaimRow({ claim, grouped, selected, busy, rechecking, activating, onTo
       {!grouped && (
         <td className="px-3 py-3">
           <VideoSummary claim={claim} />
-          <div className="mt-2">
-            <ThirdPartyUploadsButton video={claim} onOpen={onOpenThirdPartyUploads} disabled={busy} />
-          </div>
         </td>
       )}
       <td className="px-3 py-3">
@@ -169,6 +158,7 @@ function ClaimRow({ claim, grouped, selected, busy, rechecking, activating, onTo
       <td className="whitespace-nowrap px-3 py-3 text-xs font-bold text-slate-600">{t(originLabel(claim.origin)) || "-"}</td>
       <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-500">{formatDateTime(claim.time_created) || "-"}</td>
       <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-500">{formatDateTime(claim.time_status_last_modified) || "-"}</td>
+      {!grouped && onOpenThirdPartyUploads && <ThirdPartyUploadsCell video={claim} data={uploads} onOpen={onOpenThirdPartyUploads} />}
       <td className="px-3 py-3">
         <div className="flex justify-end gap-1.5">
           {onOpenDetail && <Button size="sm" variant="secondary" icon={Eye} onClick={() => onOpenDetail(claim)}>
@@ -206,7 +196,7 @@ function ClaimRow({ claim, grouped, selected, busy, rechecking, activating, onTo
   );
 }
 
-function GroupHeaderRow({ group, columnCount, selection, busy, onToggleKeys, onOpenThirdPartyUploads }) {
+function GroupHeaderRow({ group, columnCount, selection, busy, onToggleKeys, onOpenThirdPartyUploads, uploads }) {
   const { t, tm } = useI18n();
   // The rows the two bulk buttons can take (Release: active / pending / potential; Activate: potential / inactive).
   const selectableKeys = group.claims.filter(isSelectable).map((claim) => claimKey(claim));
@@ -224,24 +214,8 @@ function GroupHeaderRow({ group, columnCount, selection, busy, onToggleKeys, onO
           onChange={(event) => onToggleKeys(selectableKeys, event.target.checked)}
         />
       </td>
-      <td colSpan={columnCount - 1} className="px-3 py-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <VideoSummary group={group} size="md" />
-          <div className="flex flex-wrap items-center gap-2">
-            <ThirdPartyUploadsButton video={group} onOpen={onOpenThirdPartyUploads} disabled={busy} />
-            {group.claim_count ? (
-              <ToneBadge tone="emerald" icon={ShieldCheck}>
-                {group.claim_count === 1 ? t("{count} claim", { count: group.claim_count }) : t("{count} claims", { count: group.claim_count })}
-              </ToneBadge>
-            ) : (
-              <ToneBadge tone="slate" icon={ShieldAlert}>
-                {t("No owned claim")}
-              </ToneBadge>
-            )}
-            {group.claim_count > 0 && <ToneBadge tone="blue">{t("{count} releasable", { count: group.releasable_count })}</ToneBadge>}
-            {group.activatable_count > 0 && <ToneBadge tone="indigo">{t("{count} activatable", { count: group.activatable_count })}</ToneBadge>}
-          </div>
-        </div>
+      <td colSpan={columnCount - (onOpenThirdPartyUploads ? 3 : 2)} className="px-3 py-3">
+        <VideoSummary group={group} size="md" />
         {group.errors.length > 0 && (
           <ul className="mt-2 space-y-0.5 rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-600">
             {group.errors.map((item, index) => (
@@ -251,6 +225,18 @@ function GroupHeaderRow({ group, columnCount, selection, busy, onToggleKeys, onO
             ))}
           </ul>
         )}
+      </td>
+      {onOpenThirdPartyUploads && <ThirdPartyUploadsCell video={group} data={uploads} onOpen={onOpenThirdPartyUploads} rowSpan={group.claims.length + 1} />}
+      <td className="px-3 py-3">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {group.claim_count ? (
+            <ToneBadge tone="emerald" icon={ShieldCheck}>
+              {group.claim_count === 1 ? t("{count} claim", { count: group.claim_count }) : t("{count} claims", { count: group.claim_count })}
+            </ToneBadge>
+          ) : <ToneBadge tone="slate" icon={ShieldAlert}>{t("No owned claim")}</ToneBadge>}
+          {group.claim_count > 0 && <ToneBadge tone="blue">{t("{count} releasable", { count: group.releasable_count })}</ToneBadge>}
+          {group.activatable_count > 0 && <ToneBadge tone="indigo">{t("{count} activatable", { count: group.activatable_count })}</ToneBadge>}
+        </div>
       </td>
     </tr>
   );
@@ -296,6 +282,7 @@ export default function ClaimsTable({
   dimmed = false,
   onOpenDetail,
   onOpenThirdPartyUploads,
+  uploadsByVideo,
   onRelease,
   onRecheck,
   onReinstate,
@@ -305,7 +292,7 @@ export default function ClaimsTable({
   pagination,
   onPageChange
 }) {
-  const columns = COLUMNS.filter((column) => !(grouped && column.flatOnly));
+  const columns = COLUMNS.filter((column) => !(grouped && column.flatOnly) && (column.key !== "uploads" || onOpenThirdPartyUploads));
   const isRechecking = (claim) => Boolean(recheckingKeys?.has(claimKey(claim)));
   // One set for both single-row writes (Reinstate on an inactive row, Confirm on a potential row).
   const isActivating = (claim) => Boolean(activatingKeys?.has(claimKey(claim)));
@@ -324,7 +311,8 @@ export default function ClaimsTable({
             {grouped
               ? (groups || []).map((group) => (
                   <Fragment key={group.video_id || "unknown-video"}>
-                    <GroupHeaderRow group={group} columnCount={columns.length} selection={selection} busy={busy} onToggleKeys={onToggleKeys} onOpenThirdPartyUploads={onOpenThirdPartyUploads} />
+                    <GroupHeaderRow group={group} columnCount={columns.length} selection={selection} busy={busy} onToggleKeys={onToggleKeys}
+                      onOpenThirdPartyUploads={onOpenThirdPartyUploads} uploads={uploadsByVideo?.get(group.video_id)} />
                     {group.claims.map((claim) => (
                       <ClaimRow
                         key={claimKey(claim)}
@@ -356,6 +344,7 @@ export default function ClaimsTable({
                     onToggle={onToggleRow}
                     onOpenDetail={onOpenDetail}
                     onOpenThirdPartyUploads={onOpenThirdPartyUploads}
+                    uploads={uploadsByVideo?.get(claim.video_id)}
                     onRelease={onRelease}
                     onRecheck={onRecheck}
                     onReinstate={onReinstate}

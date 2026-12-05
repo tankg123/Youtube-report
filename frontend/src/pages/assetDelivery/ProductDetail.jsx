@@ -137,6 +137,7 @@ import {
 } from "./utils";
 import { useDocumentVisible, useInterval } from "./hooks";
 import { useI18n } from "../../context/I18nContext";
+import VideoBatchClaims from "../videoDelivery/VideoBatchClaims";
 import { useSystemSettings } from "../../context/SystemSettingsContext";
 import { tk } from "../../i18n/index.js";
 import DeliveryLogViewer from "./DeliveryLogViewer";
@@ -2463,7 +2464,7 @@ function TrackRow({
     },
     canDeliverReference(track) && { key: "reference", label: t("Deliver reference"), icon: CloudUpload, onClick: () => onDeliverReference(track), disabled: disabled || jobRunning },
     track.asset_id && { key: "sync", label: t("Sync from CMS"), icon: RefreshCw, onClick: () => onAction("sync", track), disabled: disabled || isInFlight(track) },
-    track.asset_id && { key: "claims", label: t("View claims"), icon: ListChecks, onClick: () => onAction("claims", track), disabled: locked },
+    track.asset_id && { key: "claims", label: meta.kind === "video" ? t("Get claims") : t("View claims"), icon: ListChecks, onClick: () => onAction("claims", track), disabled: locked },
     canReferenceFromClaim(track) && { key: "from-claim", label: t("Reference from claim ID"), icon: Link, onClick: () => onAction("from-claim", track), disabled },
     canTakedown(track) && { key: "takedown", label: t("Take down"), icon: Ban, tone: "danger", onClick: () => onAction("takedown", track), disabled },
     track.status === "taken_down" && { key: "reactivate", label: t("Reactivate"), icon: BadgeCheck, tone: "success", onClick: () => onAction("reactivate", track), disabled },
@@ -2874,6 +2875,7 @@ export default function ProductDetail({ productId, kind: kindProp = "music", net
   const controllersRef = useRef(new Map());
   const optionsInflightRef = useRef(new Set());
   const pollingRef = useRef(false);
+  const videoClaimsRef = useRef(null);
   const mountedRef = useRef(true);
   const visible = useDocumentVisible();
 
@@ -3574,6 +3576,10 @@ export default function ProductDetail({ productId, kind: kindProp = "music", net
   }
 
   function handleRowAction(type, track) {
+    if (type === "claims" && meta.kind === "video") {
+      videoClaimsRef.current?.lookup(track.asset_id);
+      return;
+    }
     switch (type) {
       case "retry":
         handleRetry(track);
@@ -3632,6 +3638,8 @@ export default function ProductDetail({ productId, kind: kindProp = "music", net
   return (
     <div className="space-y-5">
       <ProductHeader product={product} meta={meta} network={headerMatches ? network : null} options={productOptions} refreshing={loading} jobRunning={jobRunning} onBack={onBack} />
+
+      {meta.kind === "video" && <VideoBatchClaims key={product.id} ref={videoClaimsRef} product={product} tracks={tracks} />}
 
       {state.error && (
         <InlineMessage

@@ -26,6 +26,7 @@ import { CANCELLED, PdfEditorError, isPdfEditorError } from "../engine/errors.js
 import { userRectToViewport, userToViewport, viewportRectToUser, viewportToUser, viewportTransform } from "../engine/geometry.js";
 import { pageGeometry } from "../model/schema.js";
 import { canvasLimitsFor, pickEvictions, thumbnailSize } from "./canvasSizing.js";
+import { FONT_WAIT_MS, waitForFonts } from "./fontWait.js";
 import { createGuard } from "./guard.js";
 import { sampleColorsFromPixels } from "./colorSampling.js";
 import { destinationRect, resolveDestination, resolveOutline } from "./outline.js";
@@ -75,6 +76,7 @@ class ViewerController {
   #offWorkerError = null;
   #highlightPreference;
   #limitOverrides;
+  #fontWait = FONT_WAIT_MS;
   #generation = 0;
 
   // sources
@@ -136,10 +138,12 @@ class ViewerController {
 
   #counters = { rendered: 0, cancelled: 0, evicted: 0, thumbnails: 0, rasters: 0, textLayers: 0 };
 
-  constructor({ pdfjs, openPdfDocument, onWorkerError, highlightMode, limits } = {}) {
+  constructor({ pdfjs, openPdfDocument, onWorkerError, highlightMode, limits, fontWait = FONT_WAIT_MS } = {}) {
     if (!pdfjs || typeof openPdfDocument !== "function") throw new TypeError("createViewerController({ pdfjs, openPdfDocument }) needs both");
     this.#pdfjs = pdfjs;
     this.#openPdfDocument = openPdfDocument;
+    // how long the text lines of a page wait for a font that pdf.js has not handed over yet (tests pass less)
+    this.#fontWait = Number.isFinite(fontWait) && fontWait > 0 ? fontWait : FONT_WAIT_MS;
     this.#viewEnvironment.pdfjs = pdfjs;
     this.#highlightPreference = highlightMode === "css" || highlightMode === "dom" ? highlightMode : null;
     this.#limitOverrides = limits && typeof limits === "object" ? { ...limits } : {};
@@ -369,6 +373,9 @@ class ViewerController {
         };
       }
       const doc = await guard(loadingTask.promise);
+      // pdf.js opens a file whose page tree is empty: there is nothing to show, and the document model
+      // (which the caller registers the file with) refuses a source without pages
+      if (!(doc.numPages > 0)) throw new PdfEditorError("VIEW_NO_PAGES");
       const facts = await this.#readFacts(doc, guard);
       if (entry.cancelError) throw entry.cancelError;
       this.#sources.set(sourceId, {
@@ -1468,12 +1475,22 @@ class ViewerController {
       };
       if ([...names].some((name) => !loaded(name))) {
         // Font objects reach the main thread with the operator list; a page that was never drawn has none yet.
+        let listed = false;
         try {
           await pdfPage.getOperatorList();
+          listed = true;
         } catch {
           // the lines are still right, only the font names stay unknown
         }
-        this.#releasePdfPage(page);
+        try {
+          // ... and pdf.js resolves each one only when its FontFace has loaded, which can be AFTER the operator
+          // list (Firefox, standard fonts that are not embedded). A font that is merely late must not be read as
+          // "no font" (that answer would be kept for the page): wait for it, and give up with a code, not with
+          // a silent gap, when it does not come (the rejection is not cached: the next call tries again).
+          if (listed) await waitForFonts(pdfPage.commonObjs, names, { timeout: this.#fontWait });
+        } finally {
+          this.#releasePdfPage(page);
+        }
       }
       const fonts = (name) => {
         try {
@@ -2085,11 +2102,26 @@ class ViewerController {
   /**
    * Cancels everything that runs, closes every source, empties the list and frees every bitmap. The elements
    * stay attached (React detaches them itself) and the instance can be used again.
+   * @returns {Promise<void>} resolves (never rejects) when pdf.js has closed every document. pdf.js frees the
+   *          fonts, filters and caches of a document only when its worker ANSWERS the request to close it: whoever
+   *          stops the worker (pdfWorker.js terminatePdfWorker) waits for this promise first.
    */
   dispose() {
     this.#generation += 1;
     this.#searchToken += 1;
-    for (const entry of [...this.#opening.values()]) entry.cancel(cancelled());
+    const closing = [];
+    const closed = (task) => {
+      // (destroy() of a task that is closing already hands back the same wait)
+      try {
+        closing.push(Promise.resolve(task?.destroy()).catch(() => {}));
+      } catch {
+        // already gone
+      }
+    };
+    for (const entry of [...this.#opening.values()]) {
+      entry.cancel(cancelled());
+      closed(entry.loadingTask);
+    }
     for (const job of [...this.#rasterJobs]) job.abort();
     this.#rasterJobs = [];
     if (this.#active?.kind === "raster") this.#active.job.abort();
@@ -2117,17 +2149,19 @@ class ViewerController {
     this.#sources.clear();
     for (const record of records) {
       record.guard.cancel(cancelled());
-      record.loadingTask.destroy().catch(() => {});
+      closed(record.loadingTask);
     }
     this.#busy = { opening: this.#opening.size > 0, rendering: false, searching: false };
     this.#changed();
+    return Promise.all(closing).then(() => undefined);
   }
 
   /** dispose() and stop listening to the worker: for a controller that is thrown away for good. */
   destroy() {
-    this.dispose();
+    const closing = this.dispose();
     this.#offWorkerError?.();
     this.#offWorkerError = null;
+    return closing;
   }
 }
 

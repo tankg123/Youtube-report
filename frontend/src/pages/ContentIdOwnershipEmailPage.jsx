@@ -6,7 +6,7 @@ import { Button, CopyButton, Field, InlineMessage, Select, TextInput } from "./a
 import { useClaimAccounts } from "./claimManager/hooks";
 import { requestMessage } from "./claimManager/utils";
 
-function OwnerContact({ owner }) {
+export function OwnerContact({ owner }) {
   const { t, tm } = useI18n();
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
@@ -21,7 +21,7 @@ function OwnerContact({ owner }) {
   );
 }
 
-function VideoOwnership({ video }) {
+export function VideoOwnership({ video }) {
   const { t, tm } = useI18n();
   return (
     <article className="space-y-3 border-t border-slate-200 py-4">

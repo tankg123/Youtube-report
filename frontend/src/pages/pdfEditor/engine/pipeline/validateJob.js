@@ -37,6 +37,8 @@ export function validateOptions(options) {
   }
   const rasterPages = given.rasterPages ?? [];
   if (!Array.isArray(rasterPages) || !rasterPages.every((index) => Number.isInteger(index) && index >= 0)) throw invalid("option", { problems: ["rasterPages"] });
+  const allowRaster = given.allowRaster ?? true;
+  if (typeof allowRaster !== "boolean") throw invalid("option", { problems: ["allowRaster"] });
   if (!absent(given.now) && !(given.now instanceof Date && !Number.isNaN(given.now.getTime()))) throw invalid("option", { problems: ["now"] });
   if (!absent(given.engines) && !isObject(given.engines)) throw invalid("option", { problems: ["engines"] });
   for (const [name, engine] of Object.entries(given.engines || {})) {
@@ -48,10 +50,12 @@ export function validateOptions(options) {
     keepOutline: given.keepOutline,
     keepForms: given.keepForms,
     keepAttachments: given.keepAttachments,
+    keepEsignMarker: given.keepEsignMarker,
     dropOrphanBookmarks: given.dropOrphanBookmarks,
     eraseFallback,
     redactPath,
     rasterPages: [...new Set(rasterPages)].sort((first, second) => first - second),
+    allowRaster,
     producer: given.producer,
     now: given.now ?? undefined,
     idSeed: given.idSeed,

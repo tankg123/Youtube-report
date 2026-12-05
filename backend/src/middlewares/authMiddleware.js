@@ -16,6 +16,11 @@ const READ_ONLY_ALLOWED_WRITE_PATHS = new Set([
   "/api/auth/2fa/enable",
   "/api/auth/2fa/disable"
 ]);
+// E-sign of the PDF editor: signing one's own document is no business-data action (BRIEF-ESIGN section 4)
+const READ_ONLY_ALLOWED_WRITE_PATTERNS = [
+  /^\/api\/pdf-sign\/certificates\/?$/i,
+  /^\/api\/pdf-sign\/certificates\/[^/]+\/complete\/?$/i
+];
 
 function parseRoles(roleValue) {
   if (Array.isArray(roleValue)) {
@@ -87,7 +92,8 @@ function authMiddleware(req, res, next) {
     };
 
     const userRoles = normalizedRoles(req.user.roles?.length ? req.user.roles : req.user.role);
-    const isAllowedSelfAccountWrite = READ_ONLY_ALLOWED_WRITE_PATHS.has(req.path) || READ_ONLY_ALLOWED_WRITE_PATHS.has(req.originalUrl?.split("?")[0]);
+    const isAllowedSelfAccountWrite = READ_ONLY_ALLOWED_WRITE_PATHS.has(req.path) || READ_ONLY_ALLOWED_WRITE_PATHS.has(req.originalUrl?.split("?")[0]) ||
+      (req.method === "POST" && READ_ONLY_ALLOWED_WRITE_PATTERNS.some((pattern) => pattern.test(req.originalUrl?.split("?")[0] || "")));
     if (userRoles.includes(READ_ONLY_ROLE) && !READ_METHODS.has(req.method) && !isAllowedSelfAccountWrite) {
       return res.status(403).json({
         success: false,

@@ -789,6 +789,36 @@ test("markSaved and isDirty follow pages and objects, not the download name or t
   assert.deepEqual(Object.keys(history).sort(), ["canRedo", "canUndo", "dirty", "redoDepth", "undoDepth"]);
 });
 
+test("markSaved(snapshot) marks the document a file was built from: what changed during the build stays unsaved", () => {
+  const { store, pageIds } = openStore();
+  store.addObjects([sample.rect(pageIds[0])]);
+  const built = store.getState(); // what a build read
+  const [late] = store.addObjects([sample.ellipse(pageIds[0])]); // arrives while the build runs
+  let notifications = 0;
+  store.subscribe(() => {
+    notifications += 1;
+  });
+  store.markSaved(built);
+  assert.equal(store.isDirty(), true, "the late object is in no file");
+  assert.equal(notifications, 0, "nothing to tell: the document was unsaved and still is");
+  store.undo();
+  assert.equal(store.isDirty(), false, "back at the document that was built");
+  store.redo();
+  assert.equal(store.isDirty(), true);
+  store.deleteObjects([late]);
+  assert.equal(store.isDirty(), true, "the same content after a detour is still a change of the history");
+  notifications = 0;
+  store.markSaved(store.getState());
+  assert.equal(store.isDirty(), false);
+  assert.equal(notifications, 1);
+  // a document that was clean becomes unsaved when an older state is the one that was handed out
+  store.markSaved(built);
+  assert.equal(store.isDirty(), true);
+  assert.equal(notifications, 2);
+  assert.throws(() => store.markSaved({ pages: "none" }), (error) => error.code === "MODEL_INVALID_ARGUMENT" && error.params.command === "markSaved");
+  assert.equal(store.isDirty(), true, "a refused call changes nothing");
+});
+
 test("reset starts a new document: state, history, bytes and saved marker are gone", () => {
   const { store, sourceId, pageIds } = openStore({ password: "pw" });
   const assetId = store.addAsset({ mime: "image/png", width: 2, height: 2 }, bytesOf(20, 6));

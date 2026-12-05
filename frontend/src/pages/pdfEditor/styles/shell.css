@@ -26,7 +26,10 @@
   --pdfx-border-strong: #c3cbd6;
   --pdfx-text: #0f172a;
   --pdfx-text-2: #475569;
-  --pdfx-text-3: #8793a5;
+  /* secondary text: at least 4.5:1 on --pdfx-surface (4.76:1 on white) */
+  --pdfx-text-3: #64748b;
+  /* controls that cannot be used (exempt from the contrast rule): lighter than any text that must be read */
+  --pdfx-text-disabled: #8793a5;
   --pdfx-accent: var(--ui-primary, #2563eb);
   --pdfx-accent-hover: var(--ui-primary-hover, #1d4ed8);
   --pdfx-accent-rgb: var(--ui-accent-rgb, 37, 99, 235);
@@ -36,6 +39,8 @@
   --pdfx-on-accent: #ffffff;
   --pdfx-danger: #dc2626;
   --pdfx-danger-soft: #fee2e2;
+  /* red TEXT on --pdfx-danger-soft (5.3:1; --pdfx-danger there is 3.95:1) */
+  --pdfx-danger-ink: #b91c1c;
   --pdfx-warning: #b45309;
   --pdfx-warning-soft: #fef3c7;
   --pdfx-success: #15803d;
@@ -79,11 +84,13 @@
   --pdfx-text: #f1f5f9;
   --pdfx-text-2: #c5cfdd;
   --pdfx-text-3: #7f8da6;
+  --pdfx-text-disabled: #7f8da6;
   --pdfx-accent-ink: color-mix(in srgb, var(--pdfx-accent) 55%, #ffffff);
   --pdfx-accent-soft: rgba(var(--pdfx-accent-rgb), 0.24);
   --pdfx-accent-soft-2: rgba(var(--pdfx-accent-rgb), 0.36);
   --pdfx-danger: #f87171;
   --pdfx-danger-soft: rgb(127 29 29 / 0.5);
+  --pdfx-danger-ink: #f87171;
   --pdfx-warning: #fbbf24;
   --pdfx-warning-soft: rgb(120 53 15 / 0.5);
   --pdfx-success: #4ade80;
@@ -186,7 +193,7 @@
 .pdfx-root .pdfx-btn:disabled,
 .pdfx-root .pdfx-btn[aria-disabled="true"] {
   background: transparent;
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 
@@ -217,7 +224,7 @@
 
 .pdfx-root .pdfx-btn-primary:disabled {
   background: var(--pdfx-surface-3);
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
 }
 
 /* a locked one-shot tool: a dot in the corner */
@@ -252,7 +259,7 @@
 }
 
 .pdfx-root .pdfx-input:disabled {
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 
@@ -289,7 +296,7 @@
 
 .pdfx-root .pdfx-chip-danger {
   background: var(--pdfx-danger-soft);
-  color: var(--pdfx-danger);
+  color: var(--pdfx-danger-ink);
 }
 
 /* ---- tooltips ------------------------------------------------------------------------------------------------ */
@@ -524,6 +531,13 @@
   align-items: center;
 }
 
+/* The tools fill the bar up to the search field (never less than their own width). Sized to its buttons, the
+   box ended at the last one, and the tooltips of the last buttons (centred, hidden but still laid out) reached
+   past it: the strip was wider than its box by up to the half of a tooltip (open#3). */
+.pdfx-root .pdfx-tool-scroll {
+  flex: 1 0 auto;
+}
+
 .pdfx-root .pdfx-tool-group {
   gap: 2px;
 }
@@ -615,7 +629,7 @@
 }
 
 .pdfx-root .pdfx-menu-item[aria-disabled="true"] {
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 
@@ -1252,7 +1266,7 @@
   border: 1px solid var(--pdfx-danger);
   border-radius: 999px;
   background: var(--pdfx-danger-soft);
-  color: var(--pdfx-danger);
+  color: var(--pdfx-danger-ink);
   font: inherit;
   font-weight: 700;
   cursor: pointer;
@@ -1606,7 +1620,7 @@
 .pdfx-root .pdfx-btn-danger:disabled {
   border-color: var(--pdfx-border);
   background: var(--pdfx-surface-3);
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
 }
 
 .pdfx-root .pdfx-dialog-text {
@@ -1731,7 +1745,7 @@
 
 .pdfx-root .pdfx-check input:disabled,
 .pdfx-root .pdfx-check input:disabled + span {
-  color: var(--pdfx-text-3);
+  color: var(--pdfx-text-disabled);
   cursor: not-allowed;
 }
 
@@ -2133,25 +2147,51 @@
   --pdfx-tool-height: 56px;
 }
 
+/* Every tool stays visible: the tool bar wraps onto further rows instead of scrolling sideways. The buttons
+   flow like words (inline formatting), so a row is filled before the next one starts and a group may continue
+   on the next row; groups are set apart by space instead of separators. Undo and Redo come first. Above the
+   status bar (z-index), so that the Shapes menu can open upwards over it. */
 .pdfx-root[data-layout="narrow"] .pdfx-toolrow {
   order: 10;
+  z-index: 6;
+  align-items: flex-start;
+  padding: 4px 8px;
   border-top: 1px solid var(--pdfx-border);
   border-bottom: 0;
 }
 
-.pdfx-root[data-layout="narrow"] .pdfx-tool-scroll {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar {
+  display: block;
 }
 
-.pdfx-root[data-layout="narrow"] .pdfx-tool-history {
-  padding-right: 4px;
-  border-right: 1px solid var(--pdfx-border);
+.pdfx-root[data-layout="narrow"] .pdfx-tool-history,
+.pdfx-root[data-layout="narrow"] .pdfx-tool-scroll,
+.pdfx-root[data-layout="narrow"] .pdfx-tool-group-wrap,
+.pdfx-root[data-layout="narrow"] .pdfx-tool-group {
+  display: inline;
 }
 
-.pdfx-root[data-layout="narrow"] .pdfx-tool-scroll [data-tip]::after,
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-btn,
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-split {
+  margin: 2px 2px 2px 0;
+  vertical-align: top;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-split > .pdfx-btn {
+  margin: 0;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-tool-group > :last-child {
+  margin-right: 12px;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-split-arrow {
+  width: 24px;
+  min-width: 24px;
+}
+
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar .pdfx-bar-separator,
+.pdfx-root[data-layout="narrow"] .pdfx-toolbar [data-tip]::after,
 .pdfx-root[data-layout="narrow"] .pdfx-rail {
   display: none;
 }
@@ -2200,6 +2240,16 @@
 
 .pdfx-root[data-layout="narrow"] .pdfx-statusbar .pdfx-bar-separator {
   display: none;
+}
+
+/* the bar of a phone has no room for the "N marks pending" chip: it pushed the chip and the Properties button
+   past the right edge (360 px: 100 to 160 px). It floats above the bar instead, at the corner of the pages. */
+.pdfx-root[data-layout="narrow"] .pdfx-statusbar .pdfx-status-marks {
+  position: absolute;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  max-width: calc(100% - 16px);
+  box-shadow: var(--pdfx-shadow);
 }
 
 .pdfx-root[data-layout="narrow"] .pdfx-drop {

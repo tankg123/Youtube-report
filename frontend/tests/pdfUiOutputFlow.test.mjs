@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PdfEditorError } from "../src/pages/pdfEditor/engine/errors.js";
+import { VIEWER_ASSETS_NOTICE } from "../src/pages/pdfEditor/ui/actions.js";
 import { bytesOf, sample } from "./helpers/pdfModelKit.mjs";
 import { fileItem, flush, makeKernel } from "./helpers/pdfUiKit.mjs";
 
@@ -191,11 +192,12 @@ test("a file that still holds removed content is not handed out before the user 
   assert.equal(builds(kernel).length, 1, "the file was built");
   assert.equal(kernel.saved.length, 0, "and not handed out");
   const [review] = dialogs(kernel, "exportReview");
-  assert.deepEqual(review.props.findings.items.map((item) => [item.id, item.remedy]), [["elsewhere-outline", "removeBookmarks"], ["elsewhere-form", null]]);
+  // (form fields: the editor can leave them out of the file since the second fix round, privacy#4)
+  assert.deepEqual(review.props.findings.items.map((item) => [item.id, item.remedy]), [["elsewhere-outline", "removeBookmarks"], ["elsewhere-form", "removeForms"]]);
   assert.equal(kernel.ui.getState().dialogs.some((dialog) => dialog.id === "report"), false);
 });
 
-test("the remedies the user chooses build the file again; what the second build still holds is asked again without offers", async () => {
+test("the remedies the user chooses build the file again; what the second build still holds is asked again, with the remedy that was not chosen", async () => {
   let round = 0;
   const kernel = await opened({
     plan: {
@@ -203,7 +205,8 @@ test("the remedies the user chooses build the file again; what the second build 
         round += 1;
         const redaction = { ...base.redaction };
         // the replaced line is covered until the build removes it for real; the title repeats the redacted text
-        // until the properties are left out; a form field keeps it whatever the options are
+        // until the properties are left out; a form field keeps it as long as the form is kept (the user does
+        // not choose that remedy here)
         if (options.eraseFallback !== "redact") {
           redaction.targets = redaction.targets.map((entry) => (entry.mode === "erase" ? { ...entry, outcome: "cover-needed" } : entry));
           redaction.coveredObjectIds = redaction.targets.filter((entry) => entry.outcome === "cover-needed").map((entry) => entry.objectId);
@@ -226,8 +229,8 @@ test("the remedies the user chooses build the file again; what the second build 
   const result = await kernel.actions.download();
   assert.equal(round, 2);
   assert.deepEqual(reviews, [
-    [["covered", "removeCovered"], ["elsewhere-metadata", "removeProperties"], ["elsewhere-form", null]],
-    [["elsewhere-form", null]]
+    [["covered", "removeCovered"], ["elsewhere-metadata", "removeProperties"], ["elsewhere-form", "removeForms"]],
+    [["elsewhere-form", "removeForms"]]
   ]);
   const [firstBuild, secondBuild] = builds(kernel);
   assert.equal(firstBuild.options.eraseFallback, undefined);
@@ -310,6 +313,227 @@ test("a failed verification delivers NOTHING and says so; converting the marked 
   assert.equal(kernel.ui.getState().flags.savedAs, null);
   assert.equal(kernel.store.isDirty(), true);
   assert.equal(dialogs(kernel, "export").length, 1, "the question before the build is not asked again for a retry");
+});
+
+// --- why nothing was delivered (code#4 / NOTES M8) -----------------------------------------------------------------
+
+test("buildOutput tells why it stopped: onStopped is called once, before the promise resolves, and never for a file", async () => {
+  const marked = async (plan = {}) => {
+    const kernel = await opened({ plan: { report: redactionReport(), ...plan } });
+    kernel.store.addObjects([sample.redact(pagesOf(kernel)[0].id)]);
+    return kernel;
+  };
+  /** Runs buildOutput and records what onStopped heard and when. */
+  const run = async (kernel, request = {}) => {
+    const heard = [];
+    let resolved = false;
+    const output = await kernel.actions.buildOutput({ purpose: "sign", ...request, onStopped: (reason) => heard.push([reason, resolved]) }).then((value) => {
+      resolved = true;
+      return value;
+    });
+    return { output, heard };
+  };
+  const yes = { baseName: null, removeProperties: false, removeBookmarks: false };
+
+  // a file: no call
+  let kernel = await marked();
+  kernel.answer({ export: yes });
+  let result = await run(kernel);
+  assert.ok(result.output?.bytes);
+  assert.deepEqual(result.heard, []);
+
+  // the user said no to the question before the build
+  kernel = await marked();
+  kernel.answer({ export: null });
+  result = await run(kernel);
+  assert.equal(result.output, null);
+  assert.deepEqual(result.heard, [["cancelled", false]], "once, before the promise resolves");
+  assert.deepEqual(toasts(kernel), [], "a cancellation is not a failure: nothing is said");
+
+  // the user closed the failure dialog (it has explained the failure once already)
+  kernel = await marked({ failures: [new PdfEditorError("REDACT_VERIFICATION_FAILED", { page: 1, check: "G1-removal" })] });
+  kernel.answer({ export: yes, exportFailed: null });
+  result = await run(kernel);
+  assert.deepEqual([result.output, result.heard], [null, [["cancelled", false]]]);
+
+  // the user said no in the review of a build that still holds removed content
+  kernel = await marked({ report: redactionReport((job, options, base) => ({ redaction: { ...base.redaction, fontsNotCleaned: [{ font: "ABCDEF+Times", pageIndexes: [0], reason: "type1" }] } })) });
+  kernel.answer({ export: yes, exportReview: null });
+  result = await run(kernel);
+  assert.deepEqual([result.output, result.heard], [null, [["cancelled", false]]]);
+
+  // Cancel on the job card, and a caller that aborted its own job
+  kernel = await marked();
+  kernel.answer({ export: yes });
+  const off = kernel.ui.subscribe(() => {
+    if (kernel.ui.getState().job?.cancellable) kernel.actions.cancelJob();
+  });
+  result = await run(kernel);
+  off();
+  assert.deepEqual([result.output, result.heard], [null, [["cancelled", false]]]);
+  kernel = await marked();
+  kernel.answer({ export: yes });
+  const controller = new AbortController();
+  controller.abort();
+  result = await run(kernel, { options: { signal: controller.signal } });
+  assert.deepEqual([result.output, result.heard], [null, [["cancelled", false]]]);
+
+  // nothing to build, and a failure nobody could show: "failed"
+  result = await run(makeKernel());
+  assert.deepEqual([result.output, result.heard], [null, [["failed", false]]], "no document");
+  kernel = await marked();
+  kernel.answer({ export: yes });
+  // (something outside the build breaks: the build itself has its own dialog for a failure)
+  kernel.viewer.getSourceFacts = () => {
+    throw new TypeError("the viewer is gone");
+  };
+  result = await run(kernel);
+  assert.deepEqual([result.output, result.heard], [null, [["failed", false]]], "an unexpected failure resolves null too");
+  assert.deepEqual(toasts(kernel), [["error", "<UNEXPECTED>"]], "and is said as far as it can be");
+
+  // a listener that throws does not change the answer, and a request without one works as before
+  kernel = await marked();
+  kernel.answer({ export: null });
+  assert.equal(
+    await kernel.actions.buildOutput({
+      onStopped: () => {
+        throw new Error("the caller is gone");
+      }
+    }),
+    null
+  );
+  assert.equal(await kernel.actions.buildOutput({ purpose: "print" }), null);
+});
+
+// --- the pdf.js runtime folder is not reachable (robustness#3) ---------------------------------------------------
+
+test("a pdf.js runtime folder that does not answer with real files is said once, in a notice that stays", async () => {
+  let asked = 0;
+  const checkAssets = async () => {
+    asked += 1;
+    return { ok: false, failed: ["cmaps", "wasm"] };
+  };
+  const kernel = makeKernel({ files: { [first(1)]: { pages: [{}, {}, {}] }, [first(2)]: {} }, checkAssets });
+  const [one, two] = await Promise.all([kernel.actions.checkViewerAssets(), kernel.actions.checkViewerAssets()]);
+  assert.deepEqual([one, two, asked], [{ ok: false, failed: ["cmaps", "wasm"] }, { ok: false, failed: ["cmaps", "wasm"] }, 1], "asked once per visit");
+  const notice = () => kernel.ui.getState().notices.filter((entry) => entry.id === VIEWER_ASSETS_NOTICE).map((entry) => [entry.tone, entry.code, entry.scope, entry.dismissible]);
+  assert.deepEqual(notice(), [["warning", "VIEW_ASSETS_UNAVAILABLE", "session", false]]);
+  // it belongs to the visit, not to a document
+  await kernel.actions.openFiles([fileItem("hop-dong.pdf", 1)]);
+  await kernel.actions.openFiles([fileItem("other.pdf", 2)]);
+  await kernel.actions.closeDocument();
+  assert.deepEqual(notice(), [["warning", "VIEW_ASSETS_UNAVAILABLE", "session", false]]);
+
+  // a healthy folder (and an editor without the check) says nothing; a check that fails itself counts as "not there"
+  const healthy = makeKernel({ checkAssets: async () => ({ ok: true, failed: [] }) });
+  assert.deepEqual(await healthy.actions.checkViewerAssets(), { ok: true, failed: [] });
+  assert.deepEqual(await makeKernel().actions.checkViewerAssets(), { ok: true, failed: [] });
+  assert.deepEqual(healthy.ui.getState().notices, []);
+  const broken = makeKernel({
+    checkAssets: async () => {
+      throw new Error("no fetch");
+    }
+  });
+  assert.deepEqual(await broken.actions.checkViewerAssets(), { ok: false, failed: [] });
+  assert.equal(broken.ui.getState().notices.length, 1);
+});
+
+// open#5: the check ran once per visit; a folder that did not answer for a moment (a deployment in progress, a
+// network that came back) kept the notice and the refusal of pictures until the editor was opened again.
+test("after a check that failed, the next build checks again first; a check that passes removes the notice", async () => {
+  const answers = [{ ok: false, failed: ["wasm"] }, { ok: false, failed: ["wasm"] }, { ok: true, failed: [] }];
+  let asked = 0;
+  const checkAssets = async () => {
+    asked += 1;
+    return answers.shift() || { ok: true, failed: [] };
+  };
+  const kernel = await opened({ checkAssets, plan: { report: redactionReport() } });
+  kernel.store.addObjects([sample.redact(pagesOf(kernel)[0].id)]);
+  kernel.answer({ export: { baseName: null, removeProperties: false, removeBookmarks: false } });
+  const notices = () => kernel.ui.getState().notices.filter((entry) => entry.id === VIEWER_ASSETS_NOTICE).length;
+
+  assert.deepEqual(await kernel.actions.checkViewerAssets(), { ok: false, failed: ["wasm"] }, "the check of the visit (at mount)");
+  assert.deepEqual([asked, notices()], [1, 1]);
+  // whoever only asks for the answer gets the one that is there: no request per caller
+  await kernel.actions.checkViewerAssets();
+  assert.equal(asked, 1);
+
+  // a build asks again, because the last answer was "not there": still not there
+  await kernel.actions.download();
+  assert.deepEqual([asked, notices(), builds(kernel).at(-1).options.allowRaster], [2, 1, false]);
+  // the next build asks again: the folder answers now
+  await kernel.actions.download();
+  assert.equal(asked, 3);
+  assert.equal(notices(), 0, "the notice is gone");
+  assert.equal("allowRaster" in builds(kernel).at(-1).options, false, "and pages may become pictures again");
+  // a healthy folder is not asked about again
+  await kernel.actions.download();
+  assert.deepEqual(await kernel.actions.checkViewerAssets({ again: true }), { ok: true, failed: [] });
+  assert.equal(asked, 3);
+
+  // two builds that start together share one new check
+  let calls = 0;
+  let open;
+  const gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  const slow = makeKernel({
+    checkAssets: async () => {
+      calls += 1;
+      if (calls > 1) await gate;
+      return { ok: calls > 1, failed: [] };
+    }
+  });
+  await slow.actions.checkViewerAssets();
+  const both = [slow.actions.checkViewerAssets({ again: true }), slow.actions.checkViewerAssets({ again: true })];
+  open();
+  assert.deepEqual(await Promise.all(both), [{ ok: true, failed: [] }, { ok: true, failed: [] }]);
+  assert.equal(calls, 2);
+});
+
+test("without the runtime folder no page becomes a picture: the pipeline is told, its refusal is explained, the picture remedies are not offered", async () => {
+  const refusal = new PdfEditorError("PIPELINE_RASTER_UNAVAILABLE", { page: 1 });
+  const kernel = await opened({ checkAssets: async () => ({ ok: false, failed: ["wasm"] }), plan: { failures: [refusal], report: redactionReport(() => ({ redaction: undefined })) } });
+  kernel.store.addObjects([sample.redact(pagesOf(kernel)[0].id)]);
+  kernel.answer({ export: { baseName: null, removeProperties: false, removeBookmarks: false }, exportFailed: null });
+  assert.equal(await kernel.actions.download(), null);
+  assert.deepEqual(builds(kernel).map((call) => call.options.allowRaster), [false], "every build of this visit forbids pictures of pages");
+  assert.deepEqual(dialogs(kernel, "exportFailed").map((entry) => [entry.props.code, entry.props.message, entry.props.rasterAvailable]), [["PIPELINE_RASTER_UNAVAILABLE", "<PIPELINE_RASTER_UNAVAILABLE>", false]]);
+  assert.equal(kernel.saved.length, 0, "nothing is handed out");
+  assert.equal(kernel.store.isDirty(), true);
+
+  // a precise removal still works and is downloaded
+  assert.equal((await kernel.actions.download()).fileName, "hop-dong-redacted.pdf");
+  assert.deepEqual(builds(kernel).map((call) => call.options.allowRaster), [false, false]);
+
+  // a failed verification does not offer "the marked pages as images", and the review offers no picture remedy
+  const stuck = await opened({
+    checkAssets: async () => ({ ok: false, failed: ["wasm"] }),
+    plan: {
+      report: redactionReport((job, options, base) => ({
+        redaction: {
+          ...base.redaction,
+          targets: base.redaction.targets.map((target) => (target.mode === "erase" ? { ...target, outcome: "cover-needed" } : target)),
+          coveredObjectIds: job.marks.filter((mark) => mark.mode === "erase").map((mark) => mark.objectId),
+          fontsNotCleaned: [{ font: "ABCDEF+Times", pageIndexes: [0], reason: "type1" }]
+        }
+      }))
+    }
+  });
+  const pageId = pagesOf(stuck)[0].id;
+  stuck.store.addObjects([sample.redact(pageId), sample.text(pageId, { replaces: { rect: [50, 700, 250, 716], cover: "#ffffff", sourceText: "old" } })]);
+  stuck.answer({ export: { baseName: null, removeProperties: false, removeBookmarks: false }, exportReview: (props) => ({ remedies: props.findings.items.map((item) => item.remedy).filter(Boolean) }) });
+  await stuck.actions.download();
+  const [review] = dialogs(stuck, "exportReview");
+  assert.deepEqual(review.props.findings.items.map((item) => [item.kind, item.remedy]), [["covered", null], ["font", null]], "what is still in the file is told, without a way out that would be refused");
+  assert.equal(builds(stuck).length, 1);
+
+  // with the folder in place the same build is not restricted
+  const fine = await opened({ checkAssets: async () => ({ ok: true, failed: [] }), plan: { report: redactionReport() } });
+  fine.store.addObjects([sample.redact(pagesOf(fine)[0].id)]);
+  fine.answer({ export: { baseName: null, removeProperties: false, removeBookmarks: false } });
+  await fine.actions.download();
+  assert.equal("allowRaster" in builds(fine)[0].options, false);
 });
 
 test("Cancel during the build of a redaction leaves everything as it was", async () => {

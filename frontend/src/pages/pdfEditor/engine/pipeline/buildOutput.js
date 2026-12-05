@@ -8,6 +8,10 @@
 //                      is "redact" and a replaced line could not be erased: that line then runs as a
 //                      redaction in its cover colour)
 //                      re-assertion: no text under a redact / pixelate / blur mark (selfCheck.js)
+//                      (options.allowRaster false: the engine runs with path "precise" and never makes a
+//                      picture of a page; a job that needs one ends with PIPELINE_RASTER_UNAVAILABLE)
+//   with rasterPages   the same A, B, C also WITHOUT marks: B only turns the listed pages into pictures (how
+//                      data of removed pages that a kept page reaches leaves the file)
 //                   C  drawOnDocument(bytes of B, ALL objects)     one call (a font subset is written once), with
 //                      an underlay in the cover colour for every replaced line that is still in the file
 //   always          the finished bytes open with pdf.js and have the pages of the job (selfCheck.js)
@@ -17,7 +21,7 @@
 //
 // No state survives a call (every variable below lives in the call), the job is only read, and the byte arrays
 // of the job are never handed to pdf.js (it would detach them): the engines and the self-check copy first.
-import { throwIfAborted, warning } from "../errors.js";
+import { PdfEditorError, isPdfEditorError, throwIfAborted, warning } from "../errors.js";
 import { assembleDocument, drawOnDocument } from "../export/index.js";
 import { redactPdf } from "../redact/index.js";
 import { STAGES } from "./codes.js";
@@ -47,6 +51,8 @@ const listOf = (value) => (Array.isArray(value) ? value : []);
 const reportOf = (result) => (result && typeof result === "object" && result.report && typeof result.report === "object" ? result.report : {});
 const plain = ({ code, params }) => warning(code, { ...(params || {}) });
 const isEntry = (entry) => Boolean(entry) && typeof entry.code === "string";
+/** A page would have to become a picture and may not (options.allowRaster false). `page`: its 1-based number, 0 = no single page. */
+const rasterUnavailable = (page, cause) => new PdfEditorError("PIPELINE_RASTER_UNAVAILABLE", { page }, cause ? { cause } : undefined);
 
 /**
  * One rising fraction for the listener. A listener that throws is ignored: a progress bar must never break
@@ -121,14 +127,29 @@ function mergeEntries(...lists) {
  *          targets / rows: one per mark, in the order of job.marks (rows[i].index === i);
  *          fontsNotCleaned: [{ font, pageIndexes, reason }]
  */
-async function redactRound({ engines, bytes, marks, asRedaction, rasterPages, redactEnv, redactPath, signal, onProgress }) {
+async function redactRound({ engines, bytes, marks, asRedaction, rasterPages, redactEnv, redactPath, allowRaster, signal, onProgress }) {
   const targets = marks.map((mark) => targetOf(mark, asRedaction.has(mark.index)));
   throwIfAborted(signal);
-  const callEnv = { ...redactEnv, path: redactPath, onProgress: (fraction) => onProgress(Math.min(1, Math.max(0, Number(fraction) || 0))) };
+  // no pictures of pages: the engine's "precise" path removes and verifies or throws, it never rasterises
+  const callEnv = { ...redactEnv, path: allowRaster ? redactPath : "precise", onProgress: (fraction) => onProgress(Math.min(1, Math.max(0, Number(fraction) || 0))) };
   // (with path "raster" every page with a strict mark is a picture already; the listed pages are added to them)
   if (rasterPages.length > 0) callEnv.rasterPages = rasterPages.slice();
-  const result = await engines.redactPdf(bytes, targets, callEnv);
+  let result;
+  try {
+    result = await engines.redactPdf(bytes, targets, callEnv);
+  } catch (error) {
+    // "this page cannot be handled precisely" is, for this job, "this page would have to become a picture"
+    if (!allowRaster && isPdfEditorError(error) && error.code === "REDACT_VERIFICATION_FAILED" && error.params?.check === "precise-only") {
+      throw rasterUnavailable(Number.isInteger(error.params.page) && error.params.page > 0 ? error.params.page : 0, error);
+    }
+    throw error;
+  }
   const checked = checkRedactionResult(result, targets);
+  if (!allowRaster) {
+    // an engine that answers with a picture all the same is not believed
+    const picture = checked.pages.find((page) => page.path === "raster") || checked.rows.find((row) => row.outcome === "raster");
+    if (picture) throw rasterUnavailable(picture.pageIndex + 1);
+  }
   const pages = new Map();
   for (const page of checked.pages) {
     const known = pages.get(page.pageIndex);
@@ -156,7 +177,7 @@ async function redactRound({ engines, bytes, marks, asRedaction, rasterPages, re
 }
 
 /** The redaction part of the report, from the last round of stage B and the marks of the job. */
-function redactionReport(marks, asRedaction, round, rasterPages) {
+function redactionReport(marks, asRedaction, round, rasterPages, pageCount) {
   const targets = round.rows.map((row, index) => {
     const mark = marks[index];
     const entry = { index, pageIndex: mark.pageIndex, mode: mark.mode, outcome: row.outcome, objectId: mark.objectId };
@@ -177,16 +198,29 @@ function redactionReport(marks, asRedaction, round, rasterPages) {
     if (entry.outcome === "cover-needed" && entry.objectId !== null && !coveredObjectIds.includes(entry.objectId)) coveredObjectIds.push(entry.objectId);
   }
   // removed text that is repeated outside page content: one row per place (an engine that reports a place
-  // twice gets its counts added up)
+  // twice gets its counts added up). pageIndexes (only where the engine named pages): the 0-based output pages
+  // whose annotations hold such places. The non-enumerable `samples` of the engine's warning (document text
+  // for the review dialog, see engine/redact/codes.js) goes along the same way: never as a property that a
+  // copy or JSON of the report would carry.
   const elsewhere = [];
+  const samplesOf = new Map();
   for (const entry of round.warnings) {
     if (!isEntry(entry) || entry.code !== "REDACT_TEXT_ELSEWHERE") continue;
     const where = typeof entry.params?.where === "string" && entry.params.where ? entry.params.where : "other";
     const count = Number.isFinite(entry.params?.count) ? entry.params.count : 0;
-    const known = elsewhere.find((row) => row.where === where);
+    const pageIndexes = listOf(entry.params?.pageNumbers).filter((number) => Number.isInteger(number) && number > 0 && number <= pageCount).map((number) => number - 1);
+    let known = elsewhere.find((row) => row.where === where);
     if (known) known.count += count;
-    else elsewhere.push({ where, count });
+    else {
+      known = { where, count };
+      elsewhere.push(known);
+      samplesOf.set(known, []);
+    }
+    if (pageIndexes.length) known.pageIndexes = [...new Set([...(known.pageIndexes || []), ...pageIndexes])].sort((first, second) => first - second);
+    const samples = samplesOf.get(known);
+    for (const sample of listOf(entry.samples)) if (typeof sample === "string" && sample && samples.length < 3 && !samples.includes(sample)) samples.push(sample);
   }
+  for (const row of elsewhere) Object.defineProperty(row, "samples", { value: Object.freeze(samplesOf.get(row)), enumerable: false });
   const rasterized = new Set(pages.filter((page) => page.path === "raster").map((page) => page.pageIndex));
   return {
     pages,
@@ -214,9 +248,17 @@ export async function buildOutput(job, env, options) {
   const { signal } = settings;
   const progress = createProgress(settings.onProgress);
   const hasMarks = plan.marks.length > 0;
-  const spans = hasMarks ? SPANS_MARKS : SPANS_PLAIN;
+  // stage B runs for the marks, and for pages the caller wants as pictures also without any mark (how the data
+  // of removed pages that kept pages still reach leaves the file: EXPORT_RESOURCES_NOT_PRUNED)
+  const redacting = hasMarks || settings.rasterPages.length > 0;
+  const spans = redacting ? SPANS_MARKS : SPANS_PLAIN;
   const timings = { assemble: 0, redact: 0, draw: 0, check: 0, total: 0 };
   const fonts = typeof env.fonts === "function" ? env.fonts : undefined;
+  // pictures of pages are not allowed and the caller asks for some: refused before any work
+  if (!settings.allowRaster) {
+    if (hasMarks && settings.redactPath === "raster") throw rasterUnavailable(0);
+    if (settings.rasterPages.length > 0) throw rasterUnavailable(settings.rasterPages[0] + 1);
+  }
 
   // ---- A: the new document (with the objects when there is nothing to redact)
   throwIfAborted(signal);
@@ -224,20 +266,21 @@ export async function buildOutput(job, env, options) {
   let mark = clock();
   const assembled = await engines.assembleDocument(job, {
     fonts,
-    draw: !hasMarks,
+    draw: !redacting,
     now: settings.now ?? job.now ?? undefined,
     idSeed: settings.idSeed,
     producer: settings.producer,
     keepOutline: settings.keepOutline,
     keepForms: settings.keepForms,
     keepAttachments: settings.keepAttachments,
+    keepEsignMarker: settings.keepEsignMarker,
     dropOrphanBookmarks: settings.dropOrphanBookmarks,
     signal,
     onProgress: progress.within(STAGE_ASSEMBLE, spans.assemble)
   });
   const assembleReport = reportOf(assembled);
   timings.assemble = Math.round(clock() - mark);
-  if (!hasMarks) {
+  if (!redacting) {
     // one pass: the part of it that drew the objects is the draw stage
     timings.draw = Math.min(timings.assemble, Math.max(0, Math.round(assembleReport.timings?.draw || 0)));
     timings.assemble -= timings.draw;
@@ -247,8 +290,8 @@ export async function buildOutput(job, env, options) {
   let redactWarnings = [];
   let drawWarnings = [];
 
-  if (hasMarks) {
-    // ---- B: the marks, on the pages as they came from the sources
+  if (redacting) {
+    // ---- B: the marks (and the pages of options.rasterPages), on the pages as they came from the sources
     throwIfAborted(signal);
     mark = clock();
     const canRepeat = settings.eraseFallback === "redact" && plan.marks.some((entry) => entry.mode === "erase");
@@ -266,6 +309,7 @@ export async function buildOutput(job, env, options) {
         rasterPages: settings.rasterPages,
         redactEnv,
         redactPath: settings.redactPath,
+        allowRaster: settings.allowRaster,
         signal,
         onProgress: progress.within(STAGE_REDACT, part(spans.redact, share))
       });
@@ -280,7 +324,7 @@ export async function buildOutput(job, env, options) {
     await checkRedacted(round.bytes, round.targets, plan.pageCount, env, signal, progress.within(STAGE_REDACT, part(spans.redact, [REDACT_RECHECK_FROM, 1])));
     timings.check += Math.round(clock() - mark);
     bytes = round.bytes;
-    redaction = redactionReport(plan.marks, asRedaction, round, settings.rasterPages);
+    redaction = redactionReport(plan.marks, asRedaction, round, settings.rasterPages, plan.pageCount);
     redactWarnings = round.warnings;
 
     // ---- C: everything the user added, in one call; under it the covers of replaced lines that are still there
@@ -316,7 +360,11 @@ export async function buildOutput(job, env, options) {
   await checkOutput(bytes, plan.pageCount, env, signal);
   timings.check += Math.round(clock() - mark);
 
-  const warnings = mergeEntries(listOf(assembleReport.warnings), redactWarnings, drawWarnings);
+  // data of removed pages that kept pages reached: told unless every such page is a picture now (a picture page
+  // keeps nothing of its source: its content, resources, annotations and every other entry are replaced)
+  const pictures = new Set(redaction ? redaction.pages.filter((page) => page.path === "raster").map((page) => page.pageIndex) : []);
+  const resolved = (entry) => entry?.code === "EXPORT_RESOURCES_NOT_PRUNED" && listOf(entry.params?.pageIndexes).length > 0 && entry.params.pageIndexes.every((index) => pictures.has(index));
+  const warnings = mergeEntries(listOf(assembleReport.warnings).filter((entry) => !resolved(entry)), redactWarnings, drawWarnings);
   if (redaction) {
     const onRequest = (page) => page.reasons.some((reason) => reason.code === "REDACT_RASTER_FORCED");
     const numbers = (pages) => pages.map((page) => page.pageIndex + 1);

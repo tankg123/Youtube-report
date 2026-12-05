@@ -34,20 +34,37 @@
 // entry is IN USE but leads to no definition (a damaged download) is refused as well: the viewer fails on it,
 // the writer would silently write a file without the object.
 //
+// Positions are not enough where the two readers read the same bytes differently (ONE TOKEN, TWO READERS:
+// ../sign/pdfScan.js). The writer writes a document AS THE LIBRARY READ IT, so a token the viewer reads another
+// way comes out as something the viewer never showed:
+//   - a NAME: the library decodes its escapes twice, pdf.js once, and pdf.js takes an escape that is cut short
+//     literally (check 5-2 knew the first of the two; fix round 6: any name the two read as two names);
+//   - a NUMBER (fix round 6, NOTES M34.5): "15.00000000000000000000000 0 R" is the reference 15 0 R for the
+//     library and no reference for pdf.js, which reads 15.000000000000002;
+//   - a KEYWORD or a REFERENCE with the next token glued to it (fix round 6): "null6 0 R" is a null and a
+//     reference for the library, which never looks at what follows a keyword, and one word pdf.js does not
+//     know; "5 0 R6 0 R" is two references for the library and none for pdf.js.
+// An object the document reaches that holds such a token is refused as well, and so is one in a trailer or in
+// the dictionary of a cross-reference stream.
+//
 // Private parts of the library touched here (the package is pinned; tests/pdfExportConsistency.test.mjs fails
 // when one of them changes): the static factory PDFParser.forBytesWithOptions, which PDFDocument.load() calls
 // and which is wrapped WHILE a load of this module runs (other callers pass through untouched), and on the
-// parser it returns: parseIndirectObjectHeader(), parseDocument(), `bytes.offset()` and `context.assign()`.
+// parser it returns: parseIndirectObjectHeader(), parseDocument(), `bytes.offset()` and `context.assign()`;
+// for the names, the numbers and the keywords PDFObjectParser.prototype.parseName, .parseRawNumber and
+// .parseObject, wrapped on the prototype while such a load runs (they read `this.context`, `this.bytes.offset()`
+// and `this.bytes.bytes`; parsers of other loads pass through).
 // A parse that could not be traced is refused, never waved through.
 import { pdfLib } from "../lib.js";
 import { PdfEditorError } from "../errors.js";
 import { reachableRefs, trailerRoots } from "./gc.js";
 import { N, indexOfAscii, latin1, resolve } from "./pdfUtil.js";
 import { scanRawObject } from "./rawObjects.js";
+import { libraryNameOf, numberSaysTwoThings, viewerNameOf } from "../sign/pdfScan.js";
 import { headerEnd, readViewerXref } from "./viewerXref.js";
 
 const {
-  PDFDocument, PDFRawStream, PDFInvalidObject, PDFRef, PDFNumber, PDFDict, PDFArray, PDFName, PDFNull, PDFObjectParser, PDFParser,
+  PDFDocument, PDFRawStream, PDFInvalidObject, PDFRef, PDFNumber, PDFDict, PDFArray, PDFName, PDFNull, PDFBool, PDFObjectParser, PDFParser,
   PDFContext, PDFCatalog, PDFPageLeaf, PDFPageTree, ParseSpeeds
 } = pdfLib;
 
@@ -118,9 +135,70 @@ export function detectSignatures(bytes) {
 
 /** The byte arrays of the loads in progress: array -> { loads, contexts: every context parsed from it }. */
 const watched = new Map();
-/** PDFContext -> { origins } of the parse that filled it. */
+/** PDFContext -> { origins, renamed, outside, name } of the parse that filled it. */
 const traces = new WeakMap();
 let unhook = null;
+
+/**
+ * A TOKEN THE WRITER READS ANOTHER WAY THAN THE VIEWER (check 5-2, own-3 of fix round 5b; fix round 6).
+ * A name: pdf.js decodes "#" and two hexadecimal digits once and takes an escape that is cut short literally; the
+ * library decodes every "#xx" of the token, and again, for upper-case digits, when it makes the name object. So
+ * "/Co#236Etents" is "Co#6Etents" for pdf.js (a key nobody knows) and "Contents" for the writer: a page that shows
+ * 1000 USD in the viewer would be written, and signed, with the 9000 USD of that other entry; a dictionary with
+ * /X1 and /X#2331 holds one key for the writer and two for the viewer, and one with /X#231#236c and /X#1#6c the
+ * other way round. A number: the library takes Number(text), pdf.js adds digit by digit and divides once, so a long
+ * spelling of an integer is no integer for pdf.js, and a reference written with it is none.
+ * Whether a token is read so is known only from its bytes, while it is parsed (the two readings: ../sign/pdfScan.js,
+ * each checked against pdf.js itself). The parse of every traced load marks the objects that hold one (renamed), or
+ * counts one met outside the objects of the document (a trailer, the dictionary of a cross-reference stream:
+ * outside). Tokens inside content streams are not parsed by the library and are not concerned.
+ */
+const PARSE_NAME = PDFObjectParser && PDFObjectParser.prototype ? PDFObjectParser.prototype.parseName : undefined;
+const PARSE_NUMBER = PDFObjectParser && PDFObjectParser.prototype ? PDFObjectParser.prototype.parseRawNumber : undefined;
+/** The trace of the load a parser belongs to, when the bytes it reads can be looked at. */
+const traceOf = (parser) => {
+  const trace = parser.context ? traces.get(parser.context) : undefined;
+  const stream = parser.bytes;
+  return trace && stream && typeof stream.offset === "function" && stream.bytes instanceof Uint8Array ? trace : undefined;
+};
+/** Installed on the prototype while traced loads run (object streams are parsed by parsers of their own). */
+function tracedName(...args) {
+  const trace = traceOf(this);
+  if (!trace) return PARSE_NAME.apply(this, args);
+  const stream = this.bytes;
+  const start = stream.offset();
+  const name = PARSE_NAME.apply(this, args);
+  const end = stream.offset();
+  if (end - start > 1) {
+    const raw = latin1(stream.bytes, start + 1, end);
+    if (raw.includes("#") && viewerNameOf(raw, end >= stream.bytes.length) !== libraryNameOf(raw)) trace.name();
+  }
+  return name;
+}
+/**
+ * The same for a keyword (true, false, null) and for a reference: pdf.js reads the WHOLE word up to white space or a
+ * delimiter, the library stops behind the keyword (behind the "R") and reads what is glued to it as the next value.
+ */
+const PARSE_OBJECT = PDFObjectParser && PDFObjectParser.prototype ? PDFObjectParser.prototype.parseObject : undefined;
+const endsWord = (byte) => byte === undefined || isSpace(byte) || byte === 0x28 || byte === 0x29 || byte === 0x3c || byte === 0x3e || byte === 0x5b || byte === 0x5d || byte === 0x7b || byte === 0x7d || byte === 0x2f || byte === 0x25;
+function tracedObject(...args) {
+  const value = PARSE_OBJECT.apply(this, args);
+  if (value === PDFBool.True || value === PDFBool.False || value === PDFNull || value instanceof PDFRef) {
+    const trace = traceOf(this);
+    if (trace && !endsWord(this.bytes.bytes[this.bytes.offset()])) trace.name();
+  }
+  return value;
+}
+/** The same for a number (the object number and the generation of a reference are numbers too). */
+function tracedNumber(...args) {
+  const trace = traceOf(this);
+  if (!trace) return PARSE_NUMBER.apply(this, args);
+  const stream = this.bytes;
+  const start = stream.offset();
+  const value = PARSE_NUMBER.apply(this, args);
+  if (numberSaysTwoThings(stream.bytes, start, stream.offset(), value)) trace.name();
+  return value;
+}
 
 /**
  * Records where the parser reads each definition. `origins` holds, per reference, the LAST assignment (as the
@@ -135,9 +213,35 @@ function traceParser(parser, entry) {
   const parseDocument = parser.parseDocument;
   // the library changed: no trace, and loadForEdit() refuses the file
   if (!context || !stream || typeof stream.offset !== "function" || typeof parseHeader !== "function" || typeof parseDocument !== "function" || typeof context.assign !== "function") return;
+  // without the trace of the names and the numbers the file is refused like any parse that could not be traced
+  if (typeof PARSE_NAME !== "function" || PDFObjectParser.prototype.parseName !== tracedName || !(stream.bytes instanceof Uint8Array)) return;
+  if (typeof PARSE_NUMBER !== "function" || PDFObjectParser.prototype.parseRawNumber !== tracedNumber) return;
+  if (typeof PARSE_OBJECT !== "function" || PDFObjectParser.prototype.parseObject !== tracedObject) return;
   const origins = new Map();
+  const trace = { origins, renamed: new Set(), outside: 0, name: null };
   let current = null;
+  // A token with two readings was read (pending): it belongs to every object assigned from here to the next
+  // header (the members of an object stream that follow, and the stream itself: what its dictionary holds decides
+  // how its members are found). One that no object claimed when the next header or the end of the parse comes
+  // stood outside every object (a trailer). Fix round 6: until then the mark went to the ONE object assigned
+  // next, so that a token in the dictionary of an object stream was forgotten behind its first member, and one in
+  // the dictionary of a cross-reference stream marked that stream, which nothing refers to.
+  let pending = false;
+  let claimed = false;
+  trace.name = () => {
+    pending = true;
+    claimed = false;
+  };
+  const isXrefStream = (object) => {
+    try {
+      return object instanceof PDFRawStream && object.dict.lookup(PDFName.of("Type")) === PDFName.of("XRef");
+    } catch {
+      return false;
+    }
+  };
   parser.parseIndirectObjectHeader = function tracedHeader() {
+    if (pending && !claimed) trace.outside += 1;
+    pending = false;
     const ref = parseHeader.call(this);
     current = { ref, at: stream.offset() };
     return ref;
@@ -150,6 +254,12 @@ function traceParser(parser, entry) {
       const end = stream.offset();
       origins.set(ref, ref === current.ref ? { at: current.at, end } : { holder: current.ref, holderAt: current.at, holderEnd: end });
     }
+    if (pending) {
+      // (the dictionary of a cross-reference stream is the trailer of its section: no object of the document)
+      if (isXrefStream(object)) trace.outside += 1;
+      else trace.renamed.add(ref);
+      claimed = true;
+    }
     return assign.call(this, ref, object);
   };
   parser.parseDocument = async function tracedDocument() {
@@ -158,10 +268,13 @@ function traceParser(parser, entry) {
     } finally {
       // whatever is assigned later (repairs, the scrub) is not a definition of the file
       delete context.assign;
+      if (pending && !claimed) trace.outside += 1;
+      pending = false;
+      trace.name = () => {};
       current = null;
     }
   };
-  traces.set(context, { origins });
+  traces.set(context, trace);
   entry.contexts.push(context);
 }
 
@@ -176,8 +289,22 @@ function hook() {
     return parser;
   };
   PDFParser.forBytesWithOptions = traced;
+  const names = typeof PARSE_NAME === "function" && PDFObjectParser.prototype.parseName === PARSE_NAME;
+  if (names) PDFObjectParser.prototype.parseName = tracedName;
+  // (parseRawNumber is inherited: the wrapper is a property of this prototype, and deleting it gives the original back)
+  const numbers = typeof PARSE_NUMBER === "function" && PDFObjectParser.prototype.parseRawNumber === PARSE_NUMBER;
+  const inherited = numbers && !Object.hasOwn(PDFObjectParser.prototype, "parseRawNumber");
+  if (numbers) PDFObjectParser.prototype.parseRawNumber = tracedNumber;
+  const objects = typeof PARSE_OBJECT === "function" && PDFObjectParser.prototype.parseObject === PARSE_OBJECT;
+  if (objects) PDFObjectParser.prototype.parseObject = tracedObject;
   unhook = () => {
     if (PDFParser.forBytesWithOptions === traced) PDFParser.forBytesWithOptions = original;
+    if (names && PDFObjectParser.prototype.parseName === tracedName) PDFObjectParser.prototype.parseName = PARSE_NAME;
+    if (objects && PDFObjectParser.prototype.parseObject === tracedObject) PDFObjectParser.prototype.parseObject = PARSE_OBJECT;
+    if (numbers && PDFObjectParser.prototype.parseRawNumber === tracedNumber) {
+      if (inherited) delete PDFObjectParser.prototype.parseRawNumber;
+      else PDFObjectParser.prototype.parseRawNumber = PARSE_NUMBER;
+    }
     unhook = null;
   };
 }
@@ -340,6 +467,10 @@ export function findViewerDisagreements(pdfDoc, bytes, { view, trace, plain, par
   };
   for (const ref of refs) check(ref);
   for (const ref of extra) if (!refs.has(ref)) check(ref);
+  // names and numbers the writer reads another way than the viewer (see tracedName): the writer would write another
+  // key, another value or another reference than the one the viewer showed
+  if (trace.renamed) for (const ref of refs) if (trace.renamed.has(ref)) report(ref, "a name, a number or a keyword in it is read another way by the writer than by the viewer");
+  if (trace.outside) problems.push("a name, a number or a keyword outside the objects (a trailer, a cross-reference stream) is read another way by the writer than by the viewer");
   if (count > 8) problems.push(`... ${count} objects in all`);
   return problems;
 }
@@ -649,6 +780,48 @@ function unreadablePageNodes(pdfDoc) {
   return unreadable;
 }
 
+/**
+ * Pages whose /Contents names an object the parser could not read and that is no stream.
+ *
+ * /Contents names a stream, or the LIST of the streams of a page. An unread object there that is no stream is
+ * that list for a viewer (which skips what it does not understand in an array), and the writer cannot see what
+ * is in it: the copy kept the unread object as if it were ONE stream, and the page came out empty (round 6, the
+ * coordinator's probe: a stray word in the array was enough, and the source check had accepted the file). A
+ * STREAM the parser could not read is another matter: it travels as it is (rawObjects.js) and the page looks
+ * the same.
+ * A stream is a DICTIONARY followed by the keyword: an array with "stream ... endstream" written behind it is
+ * still the list for a viewer, which takes the array and ignores the rest (the reviewer of this rule built
+ * that one, and it passed as a stream).
+ */
+function unreadContentLists(pdfDoc) {
+  const { context } = pdfDoc;
+  let unread = 0;
+  for (const page of pdfDoc.getPages()) {
+    const target = resolve(context, page.node.get(N("Contents")));
+    if (!(target instanceof PDFInvalidObject)) continue;
+    let stream;
+    try {
+      stream = beginsWithDictionary(target.data) && scanRawObject(target.data).streamAt >= 0;
+    } catch {
+      stream = false;
+    }
+    if (!stream) unread += 1;
+  }
+  return unread;
+}
+
+/** The first token of the bytes of an object is "<<" (white space and comments in front of it do not count). */
+function beginsWithDictionary(data) {
+  let at = 0;
+  while (at < data.length) {
+    const byte = data[at];
+    if (byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32) at += 1;
+    else if (byte === 0x25) while (at < data.length && data[at] !== 10 && data[at] !== 13) at += 1;
+    else break;
+  }
+  return data[at] === 0x3c && data[at + 1] === 0x3c;
+}
+
 /** A catalog dictionary without "/Type /Catalog" (viewers accept it) becomes a real catalog object. */
 function repairCatalog(pdfDoc) {
   const { context } = pdfDoc;
@@ -792,6 +965,11 @@ export async function loadForEdit(bytes, { password, source = null } = {}) {
       // such an object is read on behind its end by a lenient viewer: copied into another file it would mean
       // something else there, so the page that uses it could not be exported as it was shown
       throw new PdfEditorError("EXPORT_SOURCE_DAMAGED", { source }, { detail: `${open} object(s) the document uses have broken syntax and are not self-contained: they cannot be carried over` });
+    }
+    // (one of them as the content LIST of a page: the writer cannot see what a viewer draws there)
+    const lists = unreadContentLists(loaded.doc);
+    if (lists) {
+      throw new PdfEditorError("EXPORT_SOURCE_DAMAGED", { source }, { detail: `the content list of ${lists} page(s) has broken syntax: the writer cannot see what a viewer draws there` });
     }
   }
   return {

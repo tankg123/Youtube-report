@@ -49,6 +49,8 @@ import "../styles/overlay.css";
 //   otherwise                                    the summary of the document
 // Consecutive changes of one property are ONE undo step (runtime.applyStyle and the coalesce keys below carry
 // the selection in them).
+// A value belongs to what the panel was showing when it was typed: every change carries the target of the render
+// it comes from (applyToShown, and the object of GeometryFields), never "whatever is selected at commit time".
 //
 // Test hooks: pdfx-properties (data-source = "draft" | "editing" | "selection" | "tool" | "none", data-kind =
 // the object type(s) or the tool's kind, data-count), pdfx-prop-<key> for the style controls (colour controls
@@ -224,7 +226,8 @@ function GeometryFields({ object, page, runtime, unit, keepRatio }) {
   const fromUnit = unit === "pt" ? (value) => value : mmToPoints;
   const step = unit === "pt" ? 1 : 0.5;
   const update = (field, patch) => {
-    if (!patch) return;
+    // (a value that was typed for an object that is gone by now goes with it)
+    if (!patch || !store.getState().objects[object.id]) return;
     try {
       store.updateObjects([{ id: object.id, patch }], { coalesceKey: `geometry:${field}:${object.id}` });
     } catch (error) {
@@ -308,7 +311,7 @@ function TextExportNote({ object, text, runtime }) {
     return (
       <p className="pdfx-prop-alert" data-tone="warning" role="status" data-testid="pdfx-text-export-note" data-state="picture">
         <TriangleAlert size={14} strokeWidth={2} aria-hidden="true" />
-        <span>{t("This text box will be exported as a picture, because the bundled fonts cannot write: {characters}. Its text will not be searchable in the file.", { characters: list(check.unsupported) })}</span>
+        <span>{t("This text box will be exported as an image, because the bundled fonts cannot write: {characters}. Its text will not be searchable in the file.", { characters: list(check.unsupported) })}</span>
       </p>
     );
   }
@@ -488,6 +491,10 @@ export default function PropertiesPanel() {
   void toolDefaults;
 
   const target = runtime.styleTarget();
+  // A change goes to what THIS render shows. A field that commits late (a typed number or colour code: Enter,
+  // blur, the settle step) keeps the function of the render in which the typing began (panelFields.jsx
+  // useDraft), so its value reaches the objects it was typed for, whatever is selected by then.
+  const applyToShown = (patch) => runtime.applyStyle(patch, target);
   const recent = bag?.recentColors || [];
   const unit = bag?.unit === "pt" ? "pt" : "mm";
   const keepRatio = bag?.keepRatio !== false;
@@ -538,7 +545,7 @@ export default function PropertiesPanel() {
         ) : null}
         {interaction.tool === "image" ? (
           <Section heading={t("Image")}>
-            <p className="pdfx-prop-note">{t("Choose a picture, then click a page to place it, or drag to give it a size.")}</p>
+            <p className="pdfx-prop-note">{t("Choose an image, then click a page to place it, or drag to give it a size.")}</p>
           </Section>
         ) : null}
         {marksWanted ? <PendingMarks runtime={runtime} selection={interaction.selection} /> : null}
@@ -555,7 +562,7 @@ export default function PropertiesPanel() {
     return frame(
       <>
         <Section heading={t("Settings for the next object: {tool}", { tool: t(tool.label) })} testId="pdfx-prop-style">
-          <StyleControls style={shown} type={type} mode={null} recent={recent} onChange={(patch) => runtime.applyStyle(patch)} />
+          <StyleControls style={shown} type={type} mode={null} recent={recent} onChange={applyToShown} />
           {type === "redact" || type === "blur" ? <MarkNotes kind={type} objects={[]} runtime={runtime} /> : null}
         </Section>
         {marksWanted ? <PendingMarks runtime={runtime} selection={interaction.selection} /> : null}
@@ -579,7 +586,7 @@ export default function PropertiesPanel() {
       <Section heading={heading} testId="pdfx-prop-style">
         {single?.type === "text" && single.replaces ? <ReplacesNote object={single} runtime={runtime} committed={target.source !== "draft"} /> : null}
         {Object.keys(style).length ? (
-          <StyleControls style={style} type={type} mode={single?.type === "highlight" ? single.mode : null} recent={recent} onChange={(patch) => runtime.applyStyle(patch)} />
+          <StyleControls style={style} type={type} mode={single?.type === "highlight" ? single.mode : null} recent={recent} onChange={applyToShown} />
         ) : (
           <p className="pdfx-prop-note">{t("These objects have no property in common.")}</p>
         )}

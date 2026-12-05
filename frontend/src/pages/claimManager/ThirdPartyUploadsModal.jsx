@@ -1,31 +1,13 @@
-import { useEffect, useState } from "react";
 import { Mail, RefreshCw } from "lucide-react";
-import { getThirdPartyUploads } from "../../api/contentIdClaimsApi";
 import { useI18n } from "../../context/I18nContext";
 import { Button, CopyButton, InlineMessage, Modal, Spinner } from "../assetDelivery/shared";
 import { ClaimStatusBadge, LinkButton } from "./shared";
-import { isCanceled, requestMessage } from "./utils";
 
-export default function ThirdPartyUploadsModal({ video, networks, onClose }) {
+export default function ThirdPartyUploadsModal({ video, data, onRetry, onClose }) {
   const { t, tm } = useI18n();
-  const [attempt, setAttempt] = useState(0);
-  const [response, setResponse] = useState(null);
   const videoId = video.video_id;
-  const loading = !response || response.attempt !== attempt;
-  const claims = response?.data?.claims || [];
-  const errors = response?.data?.errors || [];
-
-  useEffect(() => {
-    const controller = new AbortController();
-    getThirdPartyUploads(videoId, networks.map((network) => network.id), { signal: controller.signal })
-      .then((data) => {
-        if (!controller.signal.aborted) setResponse({ attempt, data });
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted && !isCanceled(error)) setResponse({ attempt, error: requestMessage(error) });
-      });
-    return () => controller.abort();
-  }, [attempt, networks, videoId]);
+  const claims = data?.claims || [];
+  const errors = data?.errors || [];
 
   return (
     <Modal
@@ -36,8 +18,8 @@ export default function ThirdPartyUploadsModal({ video, networks, onClose }) {
       onClose={onClose}
       footer={
         <div className="flex flex-wrap justify-end gap-2">
-          {(response?.error || errors.length > 0) && (
-            <Button variant="secondary" icon={RefreshCw} disabled={loading} onClick={() => setAttempt(attempt + 1)}>
+          {errors.length > 0 && (
+            <Button variant="secondary" icon={RefreshCw} onClick={onRetry}>
               {t("Retry")}
             </Button>
           )}
@@ -45,17 +27,16 @@ export default function ThirdPartyUploadsModal({ video, networks, onClose }) {
         </div>
       }
     >
-      {loading ? (
+      {!data ? (
         <p role="status" className="flex items-center gap-2 text-sm text-slate-600"><Spinner />{t("Checking third-party uploads…")}</p>
       ) : (
         <div className="space-y-3">
-          {response.error && <InlineMessage tone="error">{tm(response.error)}</InlineMessage>}
           {errors.map((error, index) => (
             <InlineMessage key={`${error.network_id}:${index}`} tone="warning" title={error.network_name}>
               {tm(error.message)}
             </InlineMessage>
           ))}
-          {!claims.length && !response.error && !errors.length && <p className="text-sm text-slate-600">{t("No third-party upload claims found.")}</p>}
+          {!claims.length && !errors.length && <p className="text-sm text-slate-600">{t("No third-party")}</p>}
           {claims.map((claim) => (
             <article key={`${claim.network_id}:${claim.claim_id}`} className="space-y-3 rounded-2xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">

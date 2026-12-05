@@ -41,7 +41,6 @@ import ResultsPanel from "./ResultsPanel";
 import ClaimDetailModal from "./ClaimDetailModal";
 import ReleaseDialog from "./ReleaseDialog";
 import ReleaseHistoryPanel from "./ReleaseHistoryPanel";
-import ThirdPartyUploadsModal from "./ThirdPartyUploadsModal";
 
 const EMPTY_INPUTS = { videos: "", assets: "", claims: "", explore: "" };
 
@@ -525,6 +524,8 @@ export default function ClaimManagerPage() {
               busy={writing}
               onOpenDetail={detailsVisible ? openDetail : undefined}
               onOpenThirdPartyUploads={uploadsVisible && search.result?.networks?.length ? setOwnershipVideo : undefined}
+              ownershipVideo={ownershipVideo}
+              onCloseOwnership={closeOwnership}
               onReleaseClaims={openRelease}
               onActivateClaims={openActivate}
               onRecheckClaim={handleRecheckClaim}
@@ -550,10 +551,6 @@ export default function ClaimManagerPage() {
             onRecheckResults={handleRecheckResults}
           />
         </div>
-      )}
-
-      {uploadsVisible && ownershipVideo && search.result?.networks?.length > 0 && (
-        <ThirdPartyUploadsModal video={ownershipVideo} networks={search.result.networks} onClose={closeOwnership} />
       )}
 
       {detailsVisible && detailClaim && (

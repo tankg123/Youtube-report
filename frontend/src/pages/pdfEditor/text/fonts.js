@@ -13,6 +13,12 @@ const FONT_DIRECTORY = "pdf-fonts/";
 const MANIFEST_FILE = "manifest.json";
 /** After a failed download the same file is not asked for again before this many milliseconds have passed. */
 export const RETRY_AFTER_MS = 3000;
+/**
+ * A font file (or the manifest) that has not arrived after this many milliseconds counts as a failed download
+ * (status 0, like no answer at all). A connection that stalls must not keep a text box, a font choice, and with
+ * them every way out of the editor waiting for ever: whoever waits gets an error it can say, and may try again.
+ */
+export const FETCH_TIMEOUT_MS = 15000;
 
 const toHex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -22,8 +28,8 @@ const toHex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toSt
  *        (import.meta.env.BASE_URL); fonts are read from `${baseUrl}pdf-fonts/<file>`
  * @param {Function} [options.fetch]  replaces window.fetch (tests)
  * The remaining options exist for tests outside a browser: `FontFace` (constructor), `fontSet` (an object
- * with add / delete, default document.fonts), `subtle` (SubtleCrypto, null = skip the hash check) and `now`
- * (a clock in milliseconds).
+ * with add / delete, default document.fonts), `subtle` (SubtleCrypto, null = skip the hash check), `now`
+ * (a clock in milliseconds) and `fetchTimeout` (milliseconds a file may take, default FETCH_TIMEOUT_MS).
  *
  * @returns {{
  *   loadManifest(): Promise<object>,
@@ -38,7 +44,7 @@ const toHex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toSt
  *   dispose(): void
  * }}
  */
-export function createFontRegistry({ baseUrl = "/", fetch: fetchOption, FontFace: FaceOption, fontSet: fontSetOption, subtle: subtleOption, now = () => Date.now() } = {}) {
+export function createFontRegistry({ baseUrl = "/", fetch: fetchOption, FontFace: FaceOption, fontSet: fontSetOption, subtle: subtleOption, now = () => Date.now(), fetchTimeout = FETCH_TIMEOUT_MS } = {}) {
   const base = String(baseUrl || "/").endsWith("/") ? String(baseUrl || "/") : `${baseUrl}/`;
   const fetchFn = fetchOption || ((...args) => globalThis.fetch(...args));
   const FaceConstructor = FaceOption || globalThis.FontFace;
@@ -75,10 +81,10 @@ export function createFontRegistry({ baseUrl = "/", fetch: fetchOption, FontFace
     }
   };
 
-  async function fetchBytes(url, failure) {
+  async function readBytes(url, failure, signal) {
     let response;
     try {
-      response = await fetchFn(url);
+      response = await fetchFn(url, signal ? { signal } : undefined);
     } catch (cause) {
       throw failure(0, cause);
     }
@@ -87,6 +93,26 @@ export function createFontRegistry({ baseUrl = "/", fetch: fetchOption, FontFace
       return await response.arrayBuffer();
     } catch (cause) {
       throw failure(response.status || 0, cause);
+    }
+  }
+
+  /** The bytes of a file; the answer and its body together may take `fetchTimeout`, then the request is given up. */
+  async function fetchBytes(url, failure) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    let timer = null;
+    const tooLate = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(failure(0, new Error(`no answer within ${fetchTimeout} ms`)));
+        controller?.abort();
+      }, fetchTimeout);
+    });
+    const reading = readBytes(url, failure, controller?.signal);
+    // (when the limit wins, the request that was given up fails a moment later: nobody waits for that any more)
+    reading.catch(() => {});
+    try {
+      return await Promise.race([reading, tooLate]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

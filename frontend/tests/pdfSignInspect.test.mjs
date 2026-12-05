@@ -396,23 +396,36 @@ test("inspect: an unsigned revision after the signature: what changed decides th
   assert.deepEqual(codes(signature), ["SIGN_CHANGED_AFTER_SIGNING:warning", "SIGN_NOT_REFERENCED:warning"]);
   assert.deepEqual(changeCodes(signature).sort(), ["-SIGN_CHANGE_ANNOTATION_REMOVED", "-SIGN_CHANGE_FIELD_REMOVED"]);
 
-  // changes that signing itself may make: the signature stays valid
+  // What touches no page but that NOBODY signed (this revision carries no signature): the signed version is
+  // intact, the change is named and is a warning on the signature, never plain "valid" (second review, signing#1:
+  // these used to pass as "valid", and the card called them "data for checking signatures").
   signature = await after(({ catalog, catalogRef, name }) => {
     catalog.set(name("Version"), name("1.7"));
     return { rewrite: [catalogRef] };
   });
-  assert.deepEqual([facts(signature), changeCodes(signature), codes(signature)], [[true, true, "revision", "valid"], ["+SIGN_CHANGE_CATALOG_ENTRY"], ["SIGN_LATER_REVISIONS:info"]]);
+  assert.deepEqual([facts(signature), changeCodes(signature), codes(signature)], [[true, true, "revision", "valid-with-warnings"], ["+SIGN_CHANGE_CATALOG_ENTRY"], ["SIGN_LATER_REVISIONS:info", "SIGN_CHANGE_CATALOG_ENTRY:warning"]]);
+  assert.deepEqual(signature.changesAfterSigning.items, [{ code: "SIGN_CHANGE_CATALOG_ENTRY", params: { key: "Version", covered: false }, allowed: true, warning: true }]);
   signature = await after(({ context, infoRef, name }) => {
     context.lookup(infoRef).set(name("Title"), PDFString.of("changed"));
     return { rewrite: [infoRef] };
   });
-  assert.deepEqual([signature.verdict, changeCodes(signature), signature.changesAfterSigning.items[0].params], ["valid", ["+SIGN_CHANGE_METADATA"], { what: "info" }]);
-  signature = await after(({ catalog, catalogRef, name, allocate }) => {
+  assert.deepEqual([signature.verdict, changeCodes(signature), signature.changesAfterSigning.items[0].params], ["valid-with-warnings", ["+SIGN_CHANGE_METADATA"], { what: "info", covered: false }]);
+  assert.deepEqual([signature.changesAfterSigning.classification, signature.changesAfterSigning.onlyValidationData, codes(signature)], ["signatures-only", false, ["SIGN_LATER_REVISIONS:info", "SIGN_CHANGE_METADATA:warning"]]);
+  // validation data needs no signature: the signature stays valid ...
+  const withValidationData = ({ catalog, catalogRef, name, allocate }) => {
     const dss = allocate();
     catalog.set(name("DSS"), dss);
     return { rewrite: [catalogRef], add: [{ ref: dss, body: "<< /Type /DSS /Certs [] >>" }] };
-  });
+  };
+  signature = await after(withValidationData);
   assert.deepEqual([signature.verdict, changeCodes(signature), signature.changesAfterSigning.onlyValidationData], ["valid", ["+SIGN_CHANGE_VALIDATION_DATA"], true]);
+  // ... and the version it brings along is explained by it
+  signature = await after((tools) => {
+    tools.catalog.set(tools.name("Version"), tools.name("1.7"));
+    return withValidationData(tools);
+  });
+  assert.deepEqual([signature.verdict, changeCodes(signature).sort(), signature.changesAfterSigning.onlyValidationData], ["valid", ["+SIGN_CHANGE_CATALOG_ENTRY", "+SIGN_CHANGE_VALIDATION_DATA"], true]);
+  assert.ok(signature.changesAfterSigning.items.every((item) => !item.warning));
 });
 
 test("inspect: cross-reference data after the signature that changes the document without changing an object", async () => {
@@ -452,13 +465,16 @@ test("inspect: cross-reference data after the signature that changes the documen
   await expectChanged(appendRaw(base.signedStream, (start, facts) => xrefStream(start, facts, [[stream.content, 3, 0, 0]], { compress: true })), removedItem(`${stream.content} 0`), "undefined entry type");
 
   // control: a revision that only rewrites the document information, with its cross-reference stream written
-  // as Acrobat does (deflated, PNG predictor), is still signature-neutral ...
+  // as Acrobat does (deflated, PNG predictor), raises no alarm of the audit: nothing in it is "not allowed".
+  // (Nobody signed that revision, so the new properties are a warning: NOTES M4.1 of the second fix round.)
+  const NEUTRAL = [[true, true, "revision", "valid-with-warnings"], "signatures-only"];
   const harmless = appendRaw(base.signedStream, (start, facts) => {
     const info = `${facts.info.objectNumber} 0 obj\n<< /Title (changed) >>\nendobj\n`;
     return info + xrefStream(start + info.length, facts, [[facts.info.objectNumber, 1, start, 0]], { compress: true });
   });
   let signature = await first(harmless);
-  assert.deepEqual([facts(signature), changeCodes(signature), codes(signature)], [[true, true, "revision", "valid"], ["+SIGN_CHANGE_METADATA"], ["SIGN_LATER_REVISIONS:info"]]);
+  assert.deepEqual([facts(signature), changeCodes(signature), codes(signature)], [NEUTRAL[0], ["+SIGN_CHANGE_METADATA"], ["SIGN_LATER_REVISIONS:info", "SIGN_CHANGE_METADATA:warning"]]);
+  assert.equal(signature.changesAfterSigning.classification, NEUTRAL[1]);
   // the same change written the way xref-stream documents are usually extended: the object sits in a new
   // object stream and its entry is of the compressed kind
   const viaObjectStream = appendRaw(base.signedStream, (start, facts) => {
@@ -466,7 +482,7 @@ test("inspect: cross-reference data after the signature that changes the documen
     return container + xrefStream(start + container.length, facts, [[facts.info.objectNumber, 2, facts.size, 0], [facts.size, 1, start, 0]], { number: facts.size + 1, compress: true });
   });
   signature = await first(viaObjectStream);
-  assert.deepEqual([facts(signature), changeCodes(signature)], [[true, true, "revision", "valid"], ["+SIGN_CHANGE_METADATA"]]);
+  assert.deepEqual([facts(signature), signature.changesAfterSigning.classification, changeCodes(signature)], [...NEUTRAL, ["+SIGN_CHANGE_METADATA"]]);
   // a compressed entry for the page object whose new definition (no /Contents) hides in an object stream, while
   // a copy of the signed page object follows it as an ordinary object: a parser in file order keeps the copy
   const streamText = latin1(base.signedStream);
@@ -498,10 +514,13 @@ test("inspect: cross-reference data after the signature that changes the documen
   const rolledBack = appendRaw(signedTwo, (start, facts) => xrefTable(start, facts, [[classic.page, oldPage, 0, "n"]]));
   assert.deepEqual([(await shown(signedTwo)).text.includes("Amount: 1000 USD"), (await shown(rolledBack)).text.includes("Amount: 1000 USD")], [false, true], "pdf.js shows the replaced text again");
   await expectChanged(rolledBack, xrefItem("redirected", `${classic.page} 0`), "entry into the signed part");
-  // a repeated entry that says what the signed revision said changes nothing
+  // a repeated entry that says what the signed revision said changes nothing of the document: no alarm, only
+  // the remark that data nobody signed was appended
+  const noise = [{ code: "SIGN_CHANGE_UNEXPLAINED_DATA", params: {}, allowed: true, warning: true }];
   const samePage = latin1(signedTwo).lastIndexOf(`\n${classic.page} 0 obj`) + 1;
   signature = await first(appendRaw(signedTwo, (start, facts) => xrefTable(start, facts, [[classic.page, samePage, 0, "n"]])));
-  assert.deepEqual([facts(signature), signature.changesAfterSigning.items], [[true, true, "revision", "valid"], []]);
+  assert.deepEqual([facts(signature), signature.changesAfterSigning.classification, signature.changesAfterSigning.items], [...NEUTRAL, noise]);
+  assert.deepEqual(codes(signature), ["SIGN_LATER_REVISIONS:info", "SIGN_CHANGE_UNEXPLAINED_DATA:warning"]);
 
   // 3. two definitions after the signature: the cross-reference entry names the first, a parser that reads the
   //    file in order keeps the second (a copy of the signed one)
@@ -530,13 +549,13 @@ test("inspect: cross-reference data after the signature that changes the documen
     return info + xrefTable(start + info.length, facts, [...offsets].map(([number, offset]) => [number, offset, 0, "n"]), { prev: 0 });
   });
   signature = await first(wholeTable(() => {}));
-  assert.deepEqual([facts(signature), changeCodes(signature)], [[true, true, "revision", "valid"], ["+SIGN_CHANGE_METADATA"]]);
-  const metadataItem = { code: "SIGN_CHANGE_METADATA", params: { what: "info" }, allowed: true };
+  assert.deepEqual([facts(signature), signature.changesAfterSigning.classification, changeCodes(signature)], [...NEUTRAL, ["+SIGN_CHANGE_METADATA"]]);
+  const metadataItem = { code: "SIGN_CHANGE_METADATA", params: { what: "info", covered: false }, allowed: true, warning: true };
   await expectChanged(wholeTable((offsets) => offsets.delete(classic.content)), [metadataItem, ...xrefItem("chain")], "whole table without the content stream");
   await expectChanged(wholeTable((offsets) => offsets.set(classic.page, latin1(base.signed).indexOf(`\n${classic.page} 0 obj`) + 1)), [metadataItem, ...xrefItem("chain")], "whole table with an older page");
   // a last startxref that repeats the signed one is only noise
   signature = await first(appendRaw(base.signed, (start, facts) => `startxref\n${facts.offset}\n%%EOF\n`));
-  assert.deepEqual([signature.verdict, signature.changesAfterSigning.items], ["valid", []]);
+  assert.deepEqual([signature.verdict, signature.changesAfterSigning.classification, signature.changesAfterSigning.items], [NEUTRAL[0][3], NEUTRAL[1], noise]);
 
   // 5. the trailer: another catalog (hidden from a parser by a second trailer after it), encryption switched on
   const catalogs = appendRaw(base.signed, (start, facts) => {

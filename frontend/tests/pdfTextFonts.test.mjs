@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPdfEditorError } from "../src/pages/pdfEditor/engine/errors.js";
 import { DISABLED_FONT_FEATURES, TEXT_FONT_FEATURE_SETTINGS, pdfFontFeatures, quantizeFontSize } from "../src/pages/pdfEditor/engine/textRules.js";
-import { RETRY_AFTER_MS, createFontRegistry, sharedFontRegistry } from "../src/pages/pdfEditor/text/fonts.js";
+import { FETCH_TIMEOUT_MS, RETRY_AFTER_MS, createFontRegistry, sharedFontRegistry } from "../src/pages/pdfEditor/text/fonts.js";
 import * as textModule from "../src/pages/pdfEditor/text/index.js";
 import { hasGlyph } from "../src/pages/pdfEditor/text/fontSupport.js";
 import { CSS_FAMILY_PREFIX, LAYOUT_SCALE, TEXT_BOX_ATTRIBUTES, TEXT_BOX_STYLE, TEXT_LANG, cssFaceOf, fontStack, layoutKey, layoutScaleTransform, textBoxStyle } from "../src/pages/pdfEditor/text/textStyle.js";
@@ -287,9 +287,9 @@ function harness(overrides = {}) {
   const added = new Set();
   const responses = new Map();
   const clock = { time: 1000 };
-  const fetchFn = async (url) => {
+  const fetchFn = async (url, options) => {
     requests.push(url);
-    if (responses.has(url)) return responses.get(url)();
+    if (responses.has(url)) return responses.get(url)(options);
     const name = url.split("/").pop();
     const file = path.join(FONT_DIR, name);
     if (!url.startsWith("/app/pdf-fonts/") || !fs.existsSync(file)) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
@@ -407,6 +407,39 @@ test("registry: errors carry codes; a failed download is tried again, but not at
   assert.equal(record.fontKey, "cousine-regular");
   assert.equal(registry.isLoaded("cousine-regular"), true);
   assert.equal(requests.filter((request) => request === url).length, 5);
+});
+
+// code#3: a font request that stalls (a connection that hangs, not one that fails) kept every commit that
+// needed the face waiting for ever, and with it every way out of the editor.
+test("registry: a font file that does not arrive in time is a failed download with its code, and can be tried again", async () => {
+  assert.equal(FETCH_TIMEOUT_MS, 15000, "the limit the editor promises: 15 seconds");
+  const { registry, requests, responses, later } = harness({ fetchTimeout: 40 });
+  const url = "/app/pdf-fonts/tinos-regular.ttf";
+  const aborted = [];
+  // the answer never comes; a browser ends the request when its signal aborts
+  responses.set(url, (options) => new Promise((resolve, reject) => options?.signal?.addEventListener("abort", () => (aborted.push(url), reject(new Error("aborted"))))));
+  const started = Date.now();
+  await rejectsWith(registry.ensureFont("tinos-regular"), "TEXT_FONT_FETCH_FAILED", { font: "tinos-regular", status: 0 });
+  assert.ok(Date.now() - started < 2000, "the wait ends with the limit, not with the connection");
+  assert.deepEqual(aborted, [url], "the stalled request is given up, it does not keep a connection busy");
+  assert.equal(registry.isLoaded("tinos-regular"), false);
+  // headers that arrive and a body that never does are the same failure
+  later();
+  responses.set(url, () => ({ ok: true, status: 200, arrayBuffer: () => new Promise(() => {}) }));
+  await rejectsWith(registry.ensureFont("tinos-regular"), "TEXT_FONT_FETCH_FAILED", { font: "tinos-regular", status: 0 });
+  // other faces are not held back, and the face itself loads once its file answers
+  assert.equal((await registry.ensureFont("tinos-bold")).fontKey, "tinos-bold");
+  later();
+  responses.delete(url);
+  assert.equal((await registry.ensureFont("tinos-regular")).fontKey, "tinos-regular");
+  assert.equal(requests.filter((request) => request === url).length, 3);
+  // the manifest has the same limit
+  const slow = harness({ fetchTimeout: 40 });
+  slow.responses.set("/app/pdf-fonts/manifest.json", () => new Promise(() => {}));
+  await rejectsWith(slow.registry.ensureFont("arimo-regular"), "TEXT_FONT_MANIFEST_FAILED", { status: 0 });
+  // an answer that comes in time is not disturbed, and no timer is left behind
+  const quick = harness({ fetchTimeout: 40 });
+  assert.equal((await quick.registry.ensureFont("arimo-regular")).fontKey, "arimo-regular");
 });
 
 test("registry: without WebCrypto the size is still checked, and bytes the browser refuses are reported as corrupt", async () => {

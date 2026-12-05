@@ -41,11 +41,11 @@ export async function searchClaims(payload, { signal } = {}) {
   return response.data;
 }
 
-export async function getThirdPartyUploads(videoId, networkIds, { signal } = {}) {
-  const response = await api.post(`/content-id/claims/videos/${encodeURIComponent(videoId)}/third-party-uploads`, {
-    network_ids: networkIds
+export async function getThirdPartyUploadsBatch(videoIds, networkIds, { signal } = {}) {
+  const response = await api.post("/content-id/claims/videos/third-party-uploads", {
+    video_ids: videoIds, network_ids: networkIds
   }, { signal, timeout: TIMEOUTS.search });
-  return response.data;
+  return response.data.by_video;
 }
 
 export async function getClaimDetail(networkId, claimId, { signal } = {}) {

@@ -127,15 +127,20 @@
 // accessible any more.
 //
 // What a mark does NOT reach: copies of the text elsewhere in the document (a bookmark title, the document
-// properties, the name of a form field, a note on another page, an attached file). The engine reports them,
-// without quoting them, as REDACT_TEXT_ELSEWHERE { where, count } and leaves the decision to the caller.
+// properties, the name of a form field, a note on another page, a link address, an attached file), also when
+// they repeat only a piece of what the mark took (a code, a number, a name: documentScrub.js piecesOf). The
+// engine reports them, without quoting them, as REDACT_TEXT_ELSEWHERE { where, count, pageNumbers } and leaves
+// the decision to the caller; what a place shares with the removed text rides along in the non-enumerable
+// property `samples` of the warning (for the review dialog only: no copy, log or JSON of the report has it).
 // Attached files are not opened at all: REDACT_ATTACHMENTS_NOT_CHECKED { count } says so whenever a document
 // with attachments gets a strict mark.
 //
 // It never returns bytes that did not pass its final verification: it throws
 // PdfEditorError("REDACT_VERIFICATION_FAILED", { page, check }) with error.report instead. Everything else it
 // throws is a PdfEditorError too (REDACT_ENV_INVALID, REDACT_BAD_TARGET, REDACT_INPUT_UNREADABLE: also for a
-// page of a damaged input that pdf.js cannot read; CANCELLED). With no target the input is returned as it is
+// page of a damaged input that pdf.js cannot read; REDACT_FONT_NOT_LOADED: pdf.js did not resolve a font of a
+// page within env.verify.fontWait, 10 s: every reading of a page waits for its fonts, see pdfjsGlyphs.js;
+// CANCELLED). With no target the input is returned as it is
 // (the same Uint8Array). The input bytes are never modified. With the same input, targets (seeds included)
 // and env.random (and the same canvas behind env.createCanvas) the output is the same, byte for byte; when
 // every mosaic carries a seed, env.random does not matter either.

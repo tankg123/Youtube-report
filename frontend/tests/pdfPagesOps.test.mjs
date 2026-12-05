@@ -174,6 +174,32 @@ test("the Undo of a delete toast never takes back another change", async () => {
   assert.equal(toastsOf(kernel).at(-1)[1], "Other changes were made since. Use Undo (Ctrl+Z) to go back step by step.");
 });
 
+test("the Undo of a page toast is not fooled by an undo followed by a new change (the history is as deep again)", async () => {
+  const kernel = await opened(4);
+  const [a, b, c, d] = idsOf(kernel);
+  await deletePages(kernel.editor, [a]);
+  const toast = kernel.ui.getState().toasts.at(-1).id;
+  kernel.actions.undo();
+  assert.deepEqual(idsOf(kernel), [a, b, c, d], "Ctrl+Z brought the page back");
+  await rotatePages(kernel.editor, [b], 90);
+  assert.equal(depth(kernel), 1, "as deep as right after the deletion");
+  kernel.ui.undoToast(toast);
+  assert.deepEqual(idsOf(kernel), [a, b, c, d], "nothing was deleted or restored by the stale toast");
+  assert.equal(pagesOf(kernel)[1].rotation, 90, "the rotation, a different step, was not taken back");
+  assert.equal(toastsOf(kernel).at(-1)[1], "Other changes were made since. Use Undo (Ctrl+Z) to go back step by step.");
+
+  // the same for the toasts of pages that were added
+  const blank = await insertImagePages(kernel.editor, { images: [{ mime: "image/png", width: 800, height: 600, bytes: bytesOf(40, 7) }], mode: "image", index: 0 });
+  assert.equal(blank.length, 1);
+  const added = kernel.ui.getState().toasts.at(-1);
+  assert.equal(added.undo, true);
+  kernel.actions.undo();
+  await rotatePages(kernel.editor, [c], 90);
+  kernel.ui.undoToast(added.id);
+  assert.equal(pagesOf(kernel).find((page) => page.id === c).rotation, 90, "the rotation of page c stays");
+  assert.equal(pagesOf(kernel).length, 4);
+});
+
 // --- moving -------------------------------------------------------------------------------------------------
 
 test("move: by a drop index, one place by keyboard, to a position by number", async () => {

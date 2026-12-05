@@ -1,6 +1,6 @@
 const service = require("./assetDeliveryService");
 const { describeAsset } = require("./assetCheckService");
-const { claimSearchPages } = require("./claimManagerService");
+const { claimSearchPages, isUploadClaim } = require("./claimManagerService");
 const { getOwnershipContact } = require("./ownershipContactService");
 const store = require("./deliveryStore");
 const { recordLookup, cmsNameKey, findChannelContact } = require("./ownershipDirectory");
@@ -120,11 +120,8 @@ async function lookupOwnershipEmail({ networkId, id, pageToken, scan }) {
         fields: "items(videoId,assetId,isPartnerUploaded,origin,status),nextPageToken"
       });
       for (const claim of result.items) {
-        const origin = claim.origin?.source || claim.origin || "";
-        // An explicit audio/video match identifies rights in the matched material.
         if (!byVideo.has(claim.videoId) || !claim.assetId || String(claim.status).toLowerCase() !== "active") continue;
-        if (["cmsUpload", "webUpload", "dropboxUpload"].includes(origin) ||
-            (claim.isPartnerUploaded === true && !/match|audioSwap/i.test(origin))) {
+        if (isUploadClaim(claim)) {
           byVideo.get(claim.videoId).add(claim.assetId);
         }
       }

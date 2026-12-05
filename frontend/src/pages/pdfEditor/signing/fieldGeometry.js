@@ -6,7 +6,8 @@
 // pseudo object SIGNATURE_FIELD_ID; this module turns the reducer's effects ("create" of the certSign tool,
 // "move", "resize") and its running gesture into rectangles, with the gesture maths of model/transform.js
 // (a field moves and resizes like a mark). Pure: tests/pdfSigningField.test.mjs.
-import { MM_PER_POINT, normalizeRect } from "../engine/geometry.js";
+import { MM_PER_POINT, frameFromUserRect, normalizeRect } from "../engine/geometry.js";
+import { pageById } from "../model/selectors.js";
 import { pageScreen } from "../model/shapes.js";
 import { DEFAULT_SIZES, SIGNATURE_FIELD_MIN_SIZE, constrainToAxis, createFromEffect, resizeObject, screenDeltaFromPixels, screenDeltaToUser } from "../model/transform.js";
 import { SIGNATURE_FIELD_ID } from "../tools/interaction.js";
@@ -18,7 +19,9 @@ export const PRESET_MARGIN = 36;
 export const FIELD_PRESETS = Object.freeze(["bottomRight", "bottomLeft", "topRight"]);
 export const FIELD_HANDLES = Object.freeze(["nw", "n", "ne", "e", "se", "s", "sw", "w"]);
 
-const pageOf = (pages, pageId) => (pages || []).find((page) => page.id === pageId) || null;
+// (through the index of model/selectors.js: in the position step every page of the document computes the running
+// gesture, so a walk through the page list here was quadratic on a large document)
+const pageOf = (pages, pageId) => pageById({ pages: pages || [] }, pageId);
 const round = (value) => Math.round(value * 1000) / 1000;
 
 /** The field as the reader sees it: { left, top, width, height } in points from the top-left of the visible page. */
@@ -168,4 +171,18 @@ export function fieldForEngine(field, pages) {
   const pageIndex = (pages || []).findIndex((page) => page.id === field.pageId);
   if (pageIndex < 0) return null;
   return { pageIndex, rect: normalizeRect(field.rect) };
+}
+
+/**
+ * The same rectangle as a frame of engine/geometry.js (the box of "E-sign", which the engine draws like any
+ * box-shaped object): upright for the reader of the page as it is turned now, its size as the reader sees it.
+ * @returns {{ pageIndex: number, frame: { x, y, w, h, rot }, box: { left, top, width, height } } | null}
+ *          null when the page is no longer in the document
+ */
+export function fieldFrame(field, pages) {
+  const place = fieldForEngine(field, pages);
+  if (!place) return null;
+  const page = pages[place.pageIndex];
+  const screen = pageScreen(page);
+  return { pageIndex: place.pageIndex, frame: frameFromUserRect(screen.geometry, place.rect, screen.extra), box: fieldScreenBox(field, page) };
 }

@@ -1,6 +1,7 @@
 import { CircleCheck, CircleHelp, CircleX, FileBadge, Info, LoaderCircle, RotateCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { useDocument, useEditor } from "../ui/editorHooks.js";
+import EsignVerifySection from "./esign/verify/EsignVerifySection.jsx";
 import SignatureCard from "./SignatureCard.jsx";
 import { useSignatures } from "./signingHooks.js";
 import { inspectSource } from "./state.js";
@@ -12,10 +13,12 @@ import "../styles/signing.css";
 // document, newest first, with its level, its integrity in words and its certificate; the overall result on
 // top (the worst state wins); the empty state with "Sign with certificate"; and the trusted certificates of
 // this device. After any edit of a signed document it says that the downloaded copy will not carry the old
-// signatures.
+// signatures. On top, separate from all of that and with its own state, the section "Certificate of signing" of
+// an e-signed file (esign/verify/EsignVerifySection.jsx: it renders nothing for a file without a document ID).
 //
 // Test hooks: pdfx-signatures-panel (data-state "none" | "checking" | "unavailable" | "failed" | "skipped" |
-// "ready", data-total, data-worst, data-edited), pdfx-signatures-summary (data-level), pdfx-signatures-edited,
+// "ready", data-total, data-worst: one of the six levels of verdict.js, data-edited), pdfx-signatures-summary
+// (data-tone, data-level), pdfx-signatures-edited,
 // pdfx-signatures-empty, pdfx-action-sign-with-certificate, pdfx-action-signatures-check,
 // pdfx-signatures-list, pdfx-signatures-file; the cards are documented in SignatureCard.jsx.
 
@@ -34,6 +37,7 @@ export default function SignaturesPanel() {
 
   return (
     <div className="pdfx-signatures" data-state={summary.state} data-total={summary.total} data-worst={summary.worst || ""} data-edited={edited ? "true" : "false"} data-testid="pdfx-signatures-panel">
+      <EsignVerifySection />
       {banner ? (
         <p className="pdfx-signatures-summary" data-tone={banner.tone} data-level={banner.level || ""} role="status" data-testid="pdfx-signatures-summary">
           {summary.state === "checking" ? <LoaderCircle size={16} strokeWidth={2} aria-hidden="true" className="pdfx-spin" /> : <SummaryIcon size={16} strokeWidth={2} aria-hidden="true" />}
@@ -88,7 +92,7 @@ export default function SignaturesPanel() {
           </button>
         </div>
       ) : null}
-      {summary.total ? <p className="pdfx-sign-hint pdfx-signatures-note">{t("A digital signature is checked with the certificate inside it. A picture of a signature on a page proves nothing and is not listed here.")}</p> : null}
+      {summary.total ? <p className="pdfx-sign-hint pdfx-signatures-note">{t("A digital signature is checked with the certificate inside it. An image of a signature on a page proves nothing and is not listed here.")}</p> : null}
 
       <TrustedCertificates />
     </div>

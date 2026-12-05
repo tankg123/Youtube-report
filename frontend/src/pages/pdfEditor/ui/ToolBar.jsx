@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
-import { TOOL_GROUPS, TOOL_MENUS, TOOLS, commandById, toolById, toolsOfMenu } from "../tools/registry.js";
+import { TOOL_GROUPS, TOOL_MENUS, TOOLS, commandById, toolBlock, toolById, toolsOfMenu } from "../tools/registry.js";
 import { BarButton, BarSeparator } from "./controls.jsx";
 import { useDocument, useEditor, useHistoryState, useUi } from "./editorHooks.js";
 import { iconByName } from "./icons.js";
 import { MenuPopup } from "./Menu.jsx";
+import { pressedTool } from "./pressedTool.js";
 import SearchBox from "./SearchBox.jsx";
 import { shortcutLabel } from "./shortcutLabels.js";
 
@@ -15,8 +16,10 @@ import { shortcutLabel } from "./shortcutLabels.js";
 // Accessibility (APG toolbar pattern): role="toolbar" with ONE tab stop; Left / Right move between its
 // controls, Home / End jump to the first / last, and the control that had the focus last gets it back.
 // A tool that cannot be used (no document, a view-only document) stays focusable and says aria-disabled, with
-// a tooltip that tells why. Tools are toggle buttons (aria-pressed); a double click locks a one-shot tool
-// (data-locked="true").
+// a tooltip that tells why. "Sign with certificate" stays enabled on a view-only document: its click opens the
+// dialog that explains why the file is not signed. Tools are toggle buttons (aria-pressed); a double click locks a one-shot tool
+// (data-locked="true"). The pressed tool is the reducer's, except while the E-sign drawer is open: E-sign then,
+// never the tools its box borrows (pressedTool.js).
 //
 // Test hooks: data-testid="pdfx-tool-<tool id>" on every tool button; the Shapes button is
 // "pdfx-tool-shapes" (data-tool = the shape it starts), its menu opens with "pdfx-tool-shapes-menu" and holds
@@ -32,7 +35,8 @@ export default function ToolBar() {
   const { t } = useI18n();
   const editor = useEditor();
   const { actions } = editor;
-  const tool = useUi((state) => state.interaction.tool);
+  // (what is shown as pressed: the reducer's tool, or E-sign while its drawer is open)
+  const tool = useUi((state) => pressedTool(state));
   const locked = useUi((state) => state.interaction.toolLocked);
   const lastShape = useUi((state) => state.preferences.lastShape);
   const layout = useUi((state) => state.layout);
@@ -48,16 +52,24 @@ export default function ToolBar() {
   // Alt+F10 puts the keyboard on the control of the bar that had it last
   useEffect(() => {
     const bar = barRef.current;
-    return editor.registerElement("toolbar", {
-      focus: () => {
-        const target = bar?.querySelector('[data-roving][tabindex="0"]') || bar?.querySelector("[data-roving]");
-        if (!target) return;
-        // A key with Alt does not count as "using the keyboard" for :focus-visible in every browser: the ring
-        // and the tooltip of the control that receives the focus are asked for by name.
-        target.setAttribute("data-keyboard-focus", "true");
-        target.addEventListener("blur", () => target.removeAttribute("data-keyboard-focus"), { once: true });
-        target.focus({ focusVisible: true });
+    // In a narrow window the strip is hidden while the signing sheet is open (styles/signing.css); a caller that
+    // closes the sheet and then asks for the bar comes before React has drawn the strip again: one more try on
+    // the next frame.
+    const focusBar = (retry) => {
+      const target = bar?.querySelector('[data-roving][tabindex="0"]') || bar?.querySelector("[data-roving]");
+      if (!target) return;
+      if (!target.getClientRects().length) {
+        if (retry) requestAnimationFrame(() => focusBar(false));
+        return;
       }
+      // A key with Alt does not count as "using the keyboard" for :focus-visible in every browser: the ring
+      // and the tooltip of the control that receives the focus are asked for by name.
+      target.setAttribute("data-keyboard-focus", "true");
+      target.addEventListener("blur", () => target.removeAttribute("data-keyboard-focus"), { once: true });
+      target.focus({ focusVisible: true });
+    };
+    return editor.registerElement("toolbar", {
+      focus: () => focusBar(true)
     });
   }, [editor]);
 
@@ -81,9 +93,12 @@ export default function ToolBar() {
     items[next].focus();
   };
 
+  // A tool with flow "signing" is not blocked on a view-only document (toolBlock): actions.setTool lets it
+  // through to the signing activator, which opens the dialog that says why such a file cannot be signed.
   const blockedReason = (entry) => {
-    if (!hasDocument) return t("Open a PDF to use the tools.");
-    if (viewOnly && entry.edits) return t("This file can be viewed but not edited here.");
+    const block = toolBlock(entry, { hasDocument, viewOnly });
+    if (block === "noDocument") return t("Open a PDF to use the tools.");
+    if (block === "viewOnly") return t("This file can be viewed but not edited here.");
     return null;
   };
 
@@ -188,6 +203,7 @@ export default function ToolBar() {
       <MenuPopup
         open={shapesOpen}
         onClose={closeShapes}
+        side={layout === "narrow" ? "top" : "bottom"}
         label={shapesMenu}
         testId="pdfx-menu-shapes"
         items={SHAPE_TOOLS.map((entry) => ({
@@ -220,8 +236,8 @@ export default function ToolBar() {
             const controls = [];
             let shapesPlaced = false;
             for (const entry of entries) {
-              // the bottom strip of the narrow layout scrolls sideways (a menu would be cut off): every shape is a button there
-              if (entry.menu === "shapes" && layout !== "narrow") {
+              // the shapes share one button with a menu in every layout (the narrow strip wraps instead of scrolling)
+              if (entry.menu === "shapes") {
                 if (!shapesPlaced) controls.push(shapesControl);
                 shapesPlaced = true;
               } else {

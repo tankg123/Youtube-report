@@ -4,6 +4,7 @@
 // Document information travels as plain data with the keys of model/schema.js:
 //   { title?, author?, subject?, keywords?, creator?, producer?, creationDate?: Date, modDate?: Date }
 import { pdfLib } from "../lib.js";
+import { ESIGN_MARKER_KEY, isDocumentId } from "../esign/ids.js";
 import { escapeLiteral } from "./outline.js";
 import { N, dictOf, arrayOf, nameOf, numberOf, textOf, textString, readNumberTree, readNameTree, resolve, isString } from "./pdfUtil.js";
 
@@ -43,8 +44,25 @@ export function readInfo(srcDoc) {
 }
 
 /**
- * Writes a fresh Info dictionary. Text values become UTF-16BE strings; custom keys of a source are NOT carried.
- * @param {{ title?: string, author?: string, subject?: string, keywords?: string, creator?: string, creationDate?: Date }} info
+ * The document ID an e-signed source carries in its document information (engine/esign/ids.js ESIGN_MARKER_KEY),
+ * or undefined: none, not a text string, or not a well-formed ID.
+ */
+export function readEsignDocumentId(srcDoc) {
+  const { context } = srcDoc;
+  const info = dictOf(context, context.trailerInfo.Info);
+  const value = info ? textOf(context, info.get(N(ESIGN_MARKER_KEY))) : undefined;
+  return isDocumentId(value) ? value : undefined;
+}
+
+/**
+ * Writes a fresh Info dictionary. Text values become UTF-16BE strings; custom keys of a source are NOT carried,
+ * with one exception: the marker of an e-signed file (info.esignDocumentId, a well-formed document ID, written as a
+ * literal string the way engine/esign/marker.js writes it). A copy made from an e-signed file keeps its box, foot
+ * line and certificate page, which are page content; with the marker it also says which certificate it claims, and
+ * the check of the copy answers that it is not the file that was e-signed (review of E-sign round 2: without it the
+ * editor said nothing about a file that looks e-signed).
+ * @param {{ title?: string, author?: string, subject?: string, keywords?: string, creator?: string, creationDate?: Date,
+ *           esignDocumentId?: string }} info
  * @param {{ producer?: string, now?: Date }} [options]
  */
 export function writeInfo(outDoc, info, { producer = DEFAULT_PRODUCER, now = new Date() } = {}) {
@@ -53,6 +71,7 @@ export function writeInfo(outDoc, info, { producer = DEFAULT_PRODUCER, now = new
   for (const key of ["title", "author", "subject", "keywords", "creator"]) {
     if (typeof info[key] === "string" && info[key] !== "") dict.set(N(INFO_TEXT_KEYS[key]), textString(info[key]));
   }
+  if (isDocumentId(info.esignDocumentId)) dict.set(N(ESIGN_MARKER_KEY), PDFString.of(info.esignDocumentId));
   dict.set(N("Producer"), textString(producer));
   dict.set(N("CreationDate"), PDFString.fromDate(isDate(info.creationDate) ? info.creationDate : now));
   dict.set(N("ModDate"), PDFString.fromDate(now));

@@ -124,6 +124,40 @@ test("lookups, paint order with marks apart, pending marks with page numbers", (
   assert.deepEqual(pendingMarks(store.getState()).map((mark) => mark.pageNumber), [1, 2, 2]);
 });
 
+test("a page is found by its id without a walk through all pages: the overlay of every page asks (review of E-sign round 2)", () => {
+  // Every page overlay reads its objects (createObjectsOfPageSelector -> objectsOfPage -> pageById) whenever it
+  // renders; pageById walked the page list, so re-rendering the overlays of a 3000-page document read 4.5 million
+  // pages: about 1.4 s of frozen page for each drawer or E-sign step change (10000 pages: 11 to 16 s).
+  const count = 3000;
+  let reads = 0;
+  const pages = Object.freeze(
+    Array.from({ length: count }, (_, index) => {
+      const page = { objectIds: Object.freeze([]) };
+      Object.defineProperty(page, "id", { enumerable: true, get: () => ((reads += 1), `p${index}`) });
+      return Object.freeze(page);
+    })
+  );
+  const state = Object.freeze({ pages, objects: Object.freeze({}) });
+  const select = createObjectsOfPageSelector();
+  for (let index = 0; index < count; index += 1) {
+    assert.deepEqual(select(state, `p${index}`), { marks: [], objects: [] });
+    assert.equal(pageIndexOf(state, `p${index}`), index);
+    assert.equal(pageById(state, `p${index}`), pages[index]);
+  }
+  assert.equal(pageById(state, "ghost"), null);
+  assert.equal(pageIndexOf(state, "ghost"), -1);
+  assert.ok(reads <= 2 * count, `${reads} reads of a page id for ${count * 3} lookups: one walk, not one per lookup`);
+  // a page list that is not frozen (a caller's own) may still change: it is walked every time, as before
+  const open = [{ id: "a", objectIds: [] }];
+  const loose = { pages: open, objects: {} };
+  assert.equal(pageIndexOf(loose, "b"), -1);
+  open.push({ id: "b", objectIds: [] });
+  assert.equal(pageIndexOf(loose, "b"), 1);
+  // the first of two pages with one id, as Array.prototype.find gives it
+  const twice = Object.freeze({ pages: Object.freeze([Object.freeze({ id: "x", n: 1, objectIds: [] }), Object.freeze({ id: "x", n: 2, objectIds: [] })]), objects: {} });
+  assert.equal(pageById(twice, "x").n, 1);
+});
+
 test("createObjectsOfPageSelector returns the same arrays while a page shows the same objects", () => {
   const { store, pageIds } = openStore({ measure: null });
   const [a, b] = pageIds;

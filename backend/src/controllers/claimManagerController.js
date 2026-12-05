@@ -206,14 +206,14 @@ async function exportSelectedAssets(req, res) {
 
 async function getThirdPartyUploads(req, res) {
   try {
-    const result = await claims.getThirdPartyUploads({
-      user: req.user,
-      videoId: req.params.videoId,
-      networkIds: req.body?.network_ids
-    });
+    const options = { user: req.user, networkIds: req.body?.network_ids, signal: abortSignalOf(res) };
+    const result = req.params.videoId
+      ? await claims.getThirdPartyUploads({ ...options, videoId: req.params.videoId })
+      : { by_video: await claims.getThirdPartyUploadsBatch({ ...options, videoIds: req.body?.video_ids }) };
+    if (options.signal?.aborted) return;
     res.json({ success: true, ...result });
   } catch (error) {
-    fail(res, error);
+    if (!res.destroyed) fail(res, error);
   }
 }
 

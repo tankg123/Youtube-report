@@ -10,7 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canRender, canvasLib, closePdf, loadFont, openPdf, pageItems, pdfLib, pdfjs, squash, withPdf } from "./helpers/pdfTestKit.mjs";
 import {
-  A, blockRuns, boxOf, bytesOf, findOrphans, found, latin1, load, makePdf, openPdfDocument, pageContent, pageGeometries, pageTextOf, patchImages, rawPdf, redactEnv,
+  A, blockRuns, boxOf, bytesOf, findOrphans, found, latin1, lateFontsDocument, load, makePdf, openPdfDocument, pageContent, pageGeometries, pageTextOf, patchImages, rawPdf, redactEnv,
   regionDifference, regionOf, seededRandom, snap
 } from "./helpers/pdfRedactKit.mjs";
 import { type1Pdf } from "./helpers/pdfRedactFontKit.mjs";
@@ -795,8 +795,8 @@ test("the same text elsewhere in the document (bookmarks, properties, field name
   assert.ok(!(await extracted(bytes)).text.includes(secret));
   // the page is clean; the document still says it in its title, its XMP packet and one bookmark
   assert.deepEqual(report.warnings, [
-    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "metadata", count: 2 } },
-    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "outline", count: 1 } }
+    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "metadata", count: 2, pageNumbers: [] } },
+    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "outline", count: 1, pageNumbers: [] } }
   ]);
   assert.equal(found(bytes, secret), true, "the engine does not rewrite bookmarks and properties: that is why it warns");
   assert.ok(!JSON.stringify(report).includes(secret), "the warning must not repeat the text");
@@ -1234,8 +1234,8 @@ test("attached files: their names and plain text are searched in any Unicode enc
   assert.equal(report.pages[0].path, "precise");
   assert.deepEqual(report.warnings, [
     // the text of data.csv, and the name of the archive in its file specification (/F, /UF) and in the name tree
-    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "attachment", count: 4 } },
-    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "metadata", count: 1 } },
+    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "attachment", count: 4, pageNumbers: [] } },
+    { code: "REDACT_TEXT_ELSEWHERE", params: { where: "metadata", count: 1, pageNumbers: [] } },
     { code: "REDACT_ATTACHMENTS_NOT_CHECKED", params: { count: 2 } }
   ]);
   assert.ok(!JSON.stringify(report).includes(secret), "a warning must not repeat the text");
@@ -1319,6 +1319,27 @@ test("previewRemoval: the boxes of the text a mark will take, exactly, before an
     // (a page alone is not a document)
     assert.deepEqual((await engineApi.previewRemoval(page, [{ pageIndex: 0, rect }]))[0].path, "none");
   });
+});
+
+test("review 2 (browsers#1): fonts pdf.js resolves late are waited for; one that never comes ends the job with a code", needCanvas, async () => {
+  // (the readings themselves: pdfRedactLateFonts.test.mjs)
+  const { bytes, secret } = await plainTextPdf();
+  const rect = await boxOf(bytes, secret);
+  const reference = await redact(bytes, [target(rect, "redact")]);
+  let opened = 0;
+  const late = (delay, verify) => redactEnv({
+    openPdf: async (input, options) => {
+      const doc = await openPdf(input, options);
+      return opened++ === 0 ? lateFontsDocument(doc, { delay }) : doc;
+    },
+    ...(verify ? { verify } : {})
+  });
+  const result = await redact(bytes, [target(rect, "redact")], late(40));
+  assert.deepEqual(result.report.pages.map((page) => [page.path, page.reasons]), reference.report.pages.map((page) => [page.path, page.reasons]));
+  assert.equal(result.bytes.length, reference.bytes.length);
+  opened = 0;
+  const error = await refuses(redactPdf(bytes, [target(rect, "redact")], late(Infinity, { fontWait: 60 })), "REDACT_FONT_NOT_LOADED");
+  assert.deepEqual(error.params, { page: 1 });
 });
 
 // ---------------------------------------------------------------------------------------------------------

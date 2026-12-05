@@ -29,6 +29,9 @@
 //   openError     null | { fileName, code, params }: why the last file could not be opened (the empty page
 //                 area shows it)
 //   features      a free bag per feature: { [featureId]: anything }
+//   pendingInput  the ids of the features that hold input the document store does not know yet (text that is
+//                 being typed in an open text box): unsaved work for the guards of the shell, which cannot wait
+//                 for a commit (beforeunload, the Back button). Set by the feature: setPendingInput(id, boolean).
 //
 // Functions kept in the state (toast undo callbacks, dialog props) never reach localStorage.
 import { CREATION_KINDS, objectTypeOfKind, sanitizeStyle, styleFor } from "../model/transform.js";
@@ -69,6 +72,7 @@ const SHAPE_TOOLS = toolsOfMenu("shapes").map((tool) => tool.id);
 const DEFAULT_PREFERENCES = Object.freeze({ singleKeys: true, lastShape: SHAPE_TOOLS[0] || "rect" });
 const DEFAULT_FLAGS = Object.freeze({ editable: "unknown", viewOnly: null, signedEditConfirmed: false, restricted: false, restrictedEditConfirmed: false, savedAs: null });
 const DEFAULT_SEARCH = Object.freeze({ open: false, query: "", options: Object.freeze({ matchCase: false, wholeWord: false, matchDiacritics: false }), focusToken: 0 });
+const NO_PENDING_INPUT = Object.freeze([]);
 const EDITABLE_STATES = ["unknown", "checking", "yes", "no"];
 const SAVED_STATES = [null, "downloaded", "signed"];
 
@@ -145,7 +149,8 @@ export function createUiStore({ storage = defaultStorage(), getContext = () => (
     search: DEFAULT_SEARCH,
     autoZoom: true,
     openError: null,
-    features: Object.freeze({})
+    features: Object.freeze({}),
+    pendingInput: NO_PENDING_INPUT
   });
   const listeners = new Set();
   const dialogResolvers = new Map(); // dialog key -> resolve of showDialog()
@@ -473,13 +478,28 @@ export function createUiStore({ storage = defaultStorage(), getContext = () => (
   }
 
   /**
+   * A feature holds (or no longer holds) input that is not in the document store yet. While any feature does,
+   * the shell treats the document as having unsaved work.
+   * @returns {boolean} true when the state changed
+   */
+  function setPendingInput(featureId, pending) {
+    if (typeof featureId !== "string" || !featureId) return false;
+    const listed = state.pendingInput.includes(featureId);
+    if (Boolean(pending) === listed) return false;
+    const next = pending ? [...state.pendingInput, featureId] : state.pendingInput.filter((id) => id !== featureId);
+    return set({ pendingInput: next.length ? Object.freeze(next) : NO_PENDING_INPUT });
+  }
+
+  const hasPendingInput = () => state.pendingInput.length > 0;
+
+  /**
    * A new document replaced the old one (or it was closed): back to the Select tool with nothing selected,
-   * no drawer, no full-screen view, the per-document flags and notices gone. Dialogs, toasts, panels, tool
-   * defaults, preferences and the feature bags stay.
+   * no drawer, no full-screen view, the per-document flags and notices gone, no pending input. Dialogs, toasts,
+   * panels, tool defaults, preferences and the feature bags stay.
    */
   function resetForDocument() {
     queue.length = 0;
-    set({ interaction: initialInteraction(), pointerMode: null, view: null, drawer: null, flags: DEFAULT_FLAGS, notices: Object.freeze(state.notices.filter((notice) => notice.scope !== "document")) });
+    set({ interaction: initialInteraction(), pointerMode: null, view: null, drawer: null, flags: DEFAULT_FLAGS, pendingInput: NO_PENDING_INPUT, notices: Object.freeze(state.notices.filter((notice) => notice.scope !== "document")) });
   }
 
   /** Stops the timers (unmount). The store stays usable. */
@@ -540,6 +560,8 @@ export function createUiStore({ storage = defaultStorage(), getContext = () => (
     setOpenError,
     getFeatureState,
     setFeatureState,
+    setPendingInput,
+    hasPendingInput,
     resetForDocument,
     dispose
   };

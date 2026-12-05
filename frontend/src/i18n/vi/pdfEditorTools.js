@@ -53,7 +53,7 @@ export default {
   "Next page": "Trang sau",
   "Pages": "Trang",
   "Outline": "Mục lục",
-  "Signatures": "Chữ ký",
+  "Signatures": "Chữ ký số",
   "Toggle side panel": "Ẩn/hiện bảng bên",
   "Toggle properties panel": "Ẩn/hiện bảng thuộc tính",
 
@@ -68,7 +68,7 @@ export default {
   "Bring forward": "Đưa lên một lớp",
   "Send backward": "Đưa xuống một lớp",
   "Send to back": "Đưa xuống dưới cùng",
-  "More actions": "Thêm thao tác",
+  "Other actions": "Thao tác khác",
   "Align left edges": "Căn thẳng mép trái",
   "Align centres horizontally": "Căn giữa theo chiều ngang",
   "Align right edges": "Căn thẳng mép phải",
@@ -96,13 +96,12 @@ export default {
   "Delete page": "Xóa trang",
   "Blank page": "Trang trống",
   "Pages from PDF": "Trang từ tệp PDF",
-  "Image as page": "Ảnh thành trang",
+  "Image as page": "Trang từ hình ảnh",
   "Extract": "Trích xuất",
   "Drag to reorder": "Kéo để sắp xếp lại",
 
   // tools/registry.js: signatures and certificates
-  "Type it": "Nhập",
-  "Upload": "Tải lên",
+  "Type it": "Gõ tên",
   "Date": "Ngày",
   "Certificate file": "Tệp chứng thư số",
   "Password": "Mật khẩu",
@@ -113,7 +112,7 @@ export default {
   "Valid": "Hợp lệ",
   "Valid, signer not verified": "Hợp lệ, chưa xác minh người ký",
   "Invalid": "Không hợp lệ",
-  "Cannot be verified": "Không thể xác minh",
+  "Cannot be verified": "Không thể kiểm tra",
   "Working…": "Đang xử lý…",
   "Password required": "Cần mật khẩu",
   "Could not open this file": "Không thể mở tệp này",
@@ -193,7 +192,7 @@ export default {
   "Click a line of text on a page to replace it.": "Bấm vào một dòng chữ trên trang để thay thế dòng đó.",
   "The original font is usually not available, so the replacement uses the bundled font nearest to it.": "Phông chữ gốc thường không có sẵn nên văn bản thay thế dùng phông chữ có sẵn gần giống nhất.",
   "The eraser removes whole pen strokes, highlights and shapes you added. It cannot change the original document: for that there is Redact.": "Tẩy xóa trọn từng nét bút, vùng tô sáng và hình dạng bạn đã thêm. Tẩy không thay đổi được tài liệu gốc: việc đó dùng Che dữ liệu.",
-  "Choose a picture, then click a page to place it, or drag to give it a size.": "Chọn một hình ảnh, sau đó bấm vào trang để đặt, hoặc kéo để chọn kích thước.",
+  "Choose an image, then click a page to place it, or drag to give it a size.": "Chọn một hình ảnh, sau đó bấm vào trang để đặt, hoặc kéo để chọn kích thước.",
 
   // overlay/: properties panel, style
   "Font": "Phông chữ",
@@ -214,12 +213,12 @@ export default {
   "At the end": "Điểm cuối",
   "Thickness": "Độ dày",
   "Effect": "Hiệu ứng",
-  "Pixelate": "Pixel hóa",
+  "Pixelate": "Khảm điểm ảnh",
   "Strength": "Mức độ",
   "Low": "Thấp",
   "Medium": "Trung bình",
   "High": "Cao",
-  "Opacity": "Độ đậm",
+  "Opacity": "Độ đục",
 
   // overlay/: properties panel, colours and number fields
   "Black": "Đen",
@@ -261,7 +260,7 @@ export default {
   "Replace image…": "Thay hình ảnh…",
 
   // overlay/: properties panel, text
-  "This text box will be exported as a picture, because the bundled fonts cannot write: {characters}. Its text will not be searchable in the file.": "Hộp văn bản này sẽ được xuất thành hình ảnh vì các phông chữ có sẵn không viết được: {characters}. Nội dung của hộp sẽ không tìm kiếm được trong tệp.",
+  "This text box will be exported as an image, because the bundled fonts cannot write: {characters}. Its text will not be searchable in the file.": "Hộp văn bản này sẽ được xuất thành hình ảnh vì các phông chữ có sẵn không viết được: {characters}. Nội dung của hộp sẽ không tìm kiếm được trong tệp.",
   "The font {font} cannot display: {characters}. These characters will use {fallback}.": "Phông {font} không hiển thị được: {characters}. Các ký tự này sẽ dùng phông {fallback}.",
   "Replaces original text": "Thay thế văn bản gốc",
   "The original font is not available. The replacement text uses {font}.": "Không có phông chữ gốc. Văn bản thay thế dùng phông {font}.",

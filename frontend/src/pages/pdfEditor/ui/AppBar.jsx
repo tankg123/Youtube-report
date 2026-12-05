@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronLeft, EllipsisVertical, Eye, FileText, Lock, Maximize, Minimize, PenLine, Settings2, TriangleAlert, X } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { sourcesInUse } from "../model/selectors.js";
 import { commandById } from "../tools/registry.js";
 import { BarButton, Chip } from "./controls.jsx";
 import { useDocument, useEditor, useHistoryState, useUi } from "./editorHooks.js";
+import { createFileNameField } from "./fileNameField.js";
 import { FILE_EXTENSION } from "./fileNames.js";
 import { iconByName } from "./icons.js";
 import { MenuButton } from "./Menu.jsx";
@@ -26,13 +27,27 @@ const LANGUAGES = [
   { id: "vi", caption: "VI" }
 ];
 
-/** The download name: a text field that looks like a title. Enter or leaving the field applies, Escape gives up. */
+/**
+ * The download name: a text field that looks like a title. Enter or leaving the field applies, Escape gives up.
+ * A shortcut that works in the field (Ctrl+S, Ctrl+P) causes neither: while the field holds a typed name it tells
+ * the kernel how to apply it, and the kernel does so before it reads the document for an output, so the file is
+ * named what the field shows; after that the field is no longer being edited. The rules are ui/fileNameField.js
+ * (tested there as behaviour); this component only renders them.
+ */
 function FileName() {
   const { t } = useI18n();
-  const { store } = useEditor();
+  const { store, actions } = useEditor();
   const fileName = useDocument((state) => state.fileName);
   const [draft, setDraft] = useState(null); // null = not being edited
-  const giveUp = useRef(false);
+  const [field] = useState(() =>
+    createFileNameField({
+      getName: () => store.getState().fileName,
+      setName: (name) => store.setFileName(name),
+      registerPendingInput: actions?.registerPendingInput,
+      onChange: setDraft
+    })
+  );
+  useEffect(() => () => field.dispose(), [field]);
   const value = draft === null ? fileName : draft;
   return (
     <span className="pdfx-filename" data-tip={t("The name of the downloaded file")} data-tip-align="start">
@@ -41,25 +56,22 @@ function FileName() {
         <input
           type="text"
           className="pdfx-filename-input"
-          aria-label={t("File name")}
+          aria-label={t("The name of the downloaded file")}
           placeholder={t("Untitled")}
           data-testid="pdfx-file-name"
           spellCheck="false"
           autoComplete="off"
           size={1}
           value={value}
-          onFocus={() => setDraft(fileName)}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => {
-            if (!giveUp.current && draft !== null) store.setFileName(draft);
-            giveUp.current = false;
-            setDraft(null);
-          }}
+          onFocus={() => field.focus()}
+          onChange={(event) => field.type(event.target.value)}
+          onBlur={() => field.apply()}
           onKeyDown={(event) => {
             if (event.key !== "Enter" && event.key !== "Escape") return;
             event.preventDefault();
             event.stopPropagation();
-            giveUp.current = event.key === "Escape";
+            // Escape drops what was typed; leaving the field then finds nothing to apply
+            if (event.key === "Escape") field.giveUp();
             event.currentTarget.blur();
           }}
         />
@@ -166,7 +178,6 @@ export default function AppBar({ onLeave }) {
   const add = commandById("addFiles");
   const print = commandById("print");
   const download = commandById("download");
-  const more = commandById("moreActions");
   const properties = commandById("properties");
   const shortcuts = commandById("shortcuts");
   const closeDocument = commandById("closeDocument");
@@ -255,7 +266,9 @@ export default function AppBar({ onLeave }) {
             <BarButton icon={iconByName(print.icon)} label={t(print.label)} shortcut={shortcutLabel("print")} disabled={!hasDocument} testId="pdfx-action-print" onClick={() => actions.print()} />
           </>
         )}
-        <MenuButton icon={EllipsisVertical} label={t(more.label)} testId="pdfx-action-more" menuTestId="pdfx-menu-more" align="end" tipAlign="end" items={menu} />
+        {/* its own text, not the registry's "More actions": that key is shared with another page of the application
+            ("Thêm thao tác", which reads as "add an action"); the editor's glossary says "Thao tác khác" */}
+        <MenuButton icon={EllipsisVertical} label={t("Other actions")} testId="pdfx-action-more" menuTestId="pdfx-menu-more" align="end" tipAlign="end" items={menu} />
       </div>
       <div className="pdfx-language" role="group" aria-label={t("Language")}>
         {LANGUAGES.map((item) => (

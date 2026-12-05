@@ -17,7 +17,7 @@
 //   a button, tab, slider ...       everything except the keys such a control needs itself (Space, Enter,
 //                                   arrows, Home, End)
 //   the pages, or nothing at all    scope "viewer" / "selection" (or "organiser" while that view is open)
-import { REDUCER_SHORTCUTS } from "../tools/interaction.js";
+import { GESTURE_SHORTCUTS, REDUCER_SHORTCUTS, gestureRunning } from "../tools/interaction.js";
 import { SCOPES, comboFromEvent, matchShortcut, overridesBrowser, scopeFor, shortcutById } from "../tools/keymap.js";
 import { toolById } from "../tools/registry.js";
 
@@ -144,6 +144,20 @@ export function keyContext({ inDialog = false, scopeHint = null, textBox = false
   const scope = scopeFor({ organiser: scopeHint === "organiser" || view === "organiser", selectionCount });
   // a region that asked for a scope by name gets all of its keys
   return { scope, control: Boolean(control) && !scopeHint };
+}
+
+/**
+ * True when a shortcut must not run because a pointer gesture is in progress on a page (a mark, a shape or a
+ * pen stroke that is being drawn, an object that is being moved or resized). What such a gesture makes is not
+ * in the document yet: Ctrl+S or Ctrl+P would hand out a file without the mark that is on the screen a moment
+ * later, Ctrl+Z or a tool key would pull the document away under the pointer. Only the keys of the gesture
+ * itself run (Escape gives it up). The dispatcher still keeps the browser from acting on a key the editor took
+ * over (Ctrl+S, Ctrl+P, Ctrl+O: no "save page" or print dialog in the middle of a drag).
+ * @param {string} id            the shortcut id of resolveKey()
+ * @param {object} interaction   the interaction state (ui.getState().interaction)
+ */
+export function blockedByGesture(id, interaction) {
+  return gestureRunning(interaction) && !GESTURE_SHORTCUTS.includes(id);
 }
 
 /** True for a combo a focused button, tab, slider or check box needs itself: Space, Enter, arrows, Home, End (also with Shift). */

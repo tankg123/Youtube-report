@@ -1,0 +1,77 @@
+/* The section "Certificate of signing" of the panel "Signatures" and its banner (signing/esign/verify).
+ * Imported by EsignVerifySection.jsx and EsignVerifyBanner.jsx; every selector starts with .pdfx-root. The
+ * tones reuse the classes of styles/signing.css (.pdfx-signatures-summary, .pdfx-sign-banner). */
+
+.pdfx-root .pdfx-esign-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--pdfx-border);
+  border-radius: var(--pdfx-radius);
+  background: var(--pdfx-surface);
+}
+
+.pdfx-root .pdfx-esign-verify h3 {
+  margin: 0;
+  color: var(--pdfx-text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pdfx-root .pdfx-esign-verify-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.pdfx-root .pdfx-esign-verify-id > span {
+  color: var(--pdfx-text-2);
+  font-size: 12px;
+}
+
+.pdfx-root .pdfx-esign-verify-id code {
+  user-select: all;
+  font-size: 12px;
+}
+
+.pdfx-root .pdfx-esign-verify-copy {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.pdfx-root .pdfx-esign-verify-facts dd small {
+  display: block;
+  color: var(--pdfx-text-2);
+  font-size: 11px;
+}
+
+.pdfx-root .pdfx-esign-verify-verified {
+  color: var(--pdfx-success);
+  font-weight: 600;
+}
+
+/* the label after a local IP address: the ordinary text face, not the fixed-width face of the address */
+.pdfx-root .pdfx-esign-verify-label {
+  color: var(--pdfx-text-2);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.pdfx-root .pdfx-esign-verify-provenance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pdfx-root .pdfx-esign-verify-provenance p {
+  margin: 0;
+}
+
+.pdfx-root .pdfx-esign-verify button:focus-visible,
+.pdfx-root .pdfx-esign-verify-banner button:focus-visible {
+  outline: 2px solid var(--pdfx-accent);
+  outline-offset: 2px;
+}

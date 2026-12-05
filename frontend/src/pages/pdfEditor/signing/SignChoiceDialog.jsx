@@ -7,7 +7,9 @@ import { useEditor } from "../ui/editorHooks.js";
 // What "Sign with certificate" has to ask or say BEFORE its drawer opens (UX specification 7.11):
 //   kind "insecure"         the page is not in a secure context (no WebCrypto): say that the site must be opened
 //                           over https; nothing that would fail is offered
-//   kind "signedWithEdits"  the document has signatures and edits that are in no file yet:
+//   kind "signedWithEdits"  the document has signatures and edits that are in no file yet (asked before the
+//                           drawer opens, and again by "Sign and download" when input that was still pending
+//                           turned the file that was to be signed as it is into an edited one):
 //                             "keep"   Add my signature only: the edits are discarded (after saying how many)
 //                             "apply"  Apply my edits and sign: the document is rewritten, the existing
 //                                      signatures are not kept
@@ -37,7 +39,7 @@ export default function SignChoiceDialog({ kind, signatureCount = 0, changes = 0
     title = t("Signing with a certificate is not available here");
     icon = ShieldAlert;
     lead = messages.describeCode("SIGN_NO_WEBCRYPTO");
-    notes.push(t("Reading, editing and the picture signature keep working. Checking existing signatures also needs a secure connection."));
+    notes.push(t("Reading, editing and placing a signature image keep working. Checking existing signatures also needs a secure connection."));
   } else if (kind === "signedWithEdits") {
     title = t("This document is already signed");
     lead =
@@ -49,22 +51,22 @@ export default function SignChoiceDialog({ kind, signatureCount = 0, changes = 0
     title = t("This document was locked by its signer");
     icon = Lock;
     lead = messages.describeCode(code || "SIGN_CERTIFIED_NO_CHANGES", params || {});
-    notes.push(t("You can sign a copy instead: the copy is rewritten, and the existing signatures are not kept in it."));
-    buttons.push({ id: "rewrite", label: t("Sign a rewritten copy") });
+    notes.push(t("You can sign a new copy instead. The existing signatures are not kept in it."));
+    buttons.push({ id: "rewrite", label: t("Sign a new copy") });
   } else if (kind === "rewrite") {
     title = t("This file cannot be signed as it is");
     lead = messages.describeCode(code, params || {});
     notes.push(
       code === "SIGN_ENCRYPTED"
-        ? t("The editor can do that now: a decrypted, rewritten copy will be signed instead. The signed copy opens without a password, and existing signatures are not kept in it.")
-        : t("The editor can do that now: a rewritten copy will be signed instead. Existing signatures are not kept in that copy.")
+        ? t("The editor can do that now: a new, decrypted copy will be signed instead. The signed copy opens without a password, and existing signatures are not kept in it.")
+        : t("The editor can do that now: a new copy will be signed instead. Existing signatures are not kept in that copy.")
     );
-    buttons.push({ id: "rewrite", label: t("Sign a rewritten copy") });
+    buttons.push({ id: "rewrite", label: t("Sign a new copy") });
   } else {
     title = t("This file cannot be signed here");
     tone = "danger";
     lead = messages.describeCode(code, params || {});
-    notes.push(t("A signature vouches for what a reader sees, and the editor cannot be sure that other PDF programs show this file the way it is shown here. It is therefore not signed, and a rewritten copy cannot be made from it."));
+    notes.push(t("A signature vouches for what a reader sees, and the editor cannot be sure that other PDF programs show this file the way it is shown here. It is therefore not signed, and a new copy cannot be made from it."));
     notes.push(t("Print the file to a new PDF or repair it with another program, then open and sign the new file."));
   }
 
@@ -105,16 +107,16 @@ export default function SignChoiceDialog({ kind, signatureCount = 0, changes = 0
                 <strong>{t("Add my signature only")}</strong>
                 <span>
                   {changes === 1
-                    ? t("Your 1 change is discarded. The file stays as it was signed, so the existing signatures stay valid.")
+                    ? t("Your 1 change is discarded. The file stays as it was signed, so the existing signatures are not changed.")
                     : changes > 1
-                      ? t("Your {count} changes are discarded. The file stays as it was signed, so the existing signatures stay valid.", { count: changes })
-                      : t("Your changes are discarded. The file stays as it was signed, so the existing signatures stay valid.")}
+                      ? t("Your {count} changes are discarded. The file stays as it was signed, so the existing signatures are not changed.", { count: changes })
+                      : t("Your changes are discarded. The file stays as it was signed, so the existing signatures are not changed.")}
                 </span>
               </button>
             ) : null}
             <button type="button" className="pdfx-sign-option" data-testid="pdfx-action-sign-apply" onClick={() => onClose("apply")}>
               <strong>{t("Apply my edits and sign")}</strong>
-              <span>{t("The document is rewritten with your edits and then signed. The existing signatures are not kept in the signed copy.")}</span>
+              <span>{t("A new copy of the document is made with your edits and then signed. The existing signatures are not kept in the signed copy.")}</span>
             </button>
           </div>
         ) : null}

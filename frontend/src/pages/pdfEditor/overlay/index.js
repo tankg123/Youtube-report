@@ -10,6 +10,8 @@
 //                                         text; it also connects the pointer of the page area (pointer.js)
 //   contextMenu      OverlayLayer.jsx     the context menu of the pages, the file input of the Image tool
 //   effectExecutor   runtime.js           the effects of tools/interaction.js as store commands
+//   settleInput      runtime.js           before an output, a replacement of the document or leaving: the text box
+//                                         that is being typed in is committed and the document holds it
 //   toolActivators   image                opens the file picker; the picture then follows the pointer
 //   commands         the keys of the selection and of a text box (tools/keymap.js)
 //
@@ -21,7 +23,7 @@ import OverlayFloats from "./OverlayFloats.jsx";
 import OverlayLayer from "./OverlayLayer.jsx";
 import PageOverlay from "./PageOverlay.jsx";
 import PropertiesPanel from "./PropertiesPanel.jsx";
-import { getRuntime } from "./runtime.js";
+import { RUNTIME_MANIFEST, getRuntime } from "./runtime.js";
 
 /** A picture dropped on the pages lands where it was dropped when the drop is this fresh (milliseconds). */
 const DROP_MEMORY = 3000;
@@ -74,7 +76,8 @@ export default {
   propertiesPanel: PropertiesPanel,
   selectionBar: OverlayFloats,
   contextMenu: OverlayLayer,
-  effectExecutor: (editor, effects) => getRuntime(editor).execute(effects),
+  // effectExecutor, settleInput, onDocumentClosed
+  ...RUNTIME_MANIFEST,
   toolActivators: {
     image: (editor) => {
       getRuntime(editor).openImagePicker(null);
@@ -107,6 +110,5 @@ export default {
     commitText: onPages((runtime) => runtime.commitText()),
     openImages,
     showPendingMarks
-  },
-  onDocumentClosed: (editor) => getRuntime(editor).reset()
+  }
 };

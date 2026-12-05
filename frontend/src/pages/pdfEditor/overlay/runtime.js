@@ -15,7 +15,7 @@
 //     made elsewhere wins
 //   * caches of what the viewer knows about a page: its text lines, the rectangles of its annotations
 //   * the slice of the UI state one page overlay renders from (pageSlice): a gesture on one page never
-//     re-renders the overlays of the others
+//     re-renders the overlays of the others, nor does a selection that holds nothing of a page
 //
 // The feature bag (ui.getState().features.overlay, read with useFeatureState("overlay")):
 //   draft         null | the text object that is being typed for the first time (id NEW_ID)
@@ -36,7 +36,7 @@ import { alignObjects, createObjectsOfPageSelector, objectsInRect, pendingMarks 
 import { pageScreen } from "../model/shapes.js";
 import { createFromEffect, createImage, createMark, createReplacementText, createTextBox, createTextHighlight, nudgeObjects, objectTypeOfKind, rectFromPixels, sanitizeStyle, styleKeysOf, styleUpdates } from "../model/transform.js";
 import { frameForLayout, isBlankText, normalizeText } from "../text/index.js";
-import { NEW_ID } from "../tools/interaction.js";
+import { NEW_ID, gestureRunning } from "../tools/interaction.js";
 import { pixelsToUser } from "./geometry.js";
 import { IMAGE_UNSUPPORTED, prepareImage } from "./imageImport.js";
 import { looksLikeImage } from "./imageRules.js";
@@ -53,6 +53,8 @@ const CLIPBOARD_MARK = "application/x-pdfx-objects";
 const TOOL_KINDS = Object.freeze({ text: "text", rect: "rect", ellipse: "ellipse", line: "line", arrow: "arrow", pen: "pen", highlighter: "highlighter", redact: "redact", blur: "blur" });
 const TEXT_TOOLS = Object.freeze(["editText", "redact", "highlighter"]);
 const FONT_KEYS = Object.freeze(["font", "bold", "italic"]);
+/** The code of the viewer for text lines that wait for a font of their page (viewer/codes.js). */
+const FONTS_LATE = "VIEW_FONT_TIMEOUT";
 /** A press on the properties panel explains a text box losing the focus within this time (milliseconds). */
 const PANEL_PRESS_MEMORY = 800;
 
@@ -73,6 +75,16 @@ export function getRuntime(editor) {
   }
   return runtime;
 }
+
+/**
+ * The members of the feature manifest that are the runtime itself (overlay/index.js adds the components, the
+ * tool activators and the commands). Plain functions: the kernel suites wire the real runtime with them.
+ */
+export const RUNTIME_MANIFEST = Object.freeze({
+  effectExecutor: (editor, effects) => getRuntime(editor).execute(effects),
+  settleInput: (editor) => getRuntime(editor).settleInput(),
+  onDocumentClosed: (editor) => getRuntime(editor).reset()
+});
 
 function readRecentColors() {
   try {
@@ -107,6 +119,7 @@ function createRuntime(editor) {
   let limitsShown = false;
   let panelPressedAt = 0;
   let waitingAsset = null; // the picture of the Image tool between its picker and its place on a page
+  const unsettled = new Set(); // promises of store commands that wait for fonts (settleInput waits for them)
 
   const scaleOf = () => viewer.getScale() || 1;
   const selectObjects = createObjectsOfPageSelector();
@@ -179,7 +192,15 @@ function createRuntime(editor) {
         record.ready = true;
         if (lines.get(pageId) === record) setBag((current) => ({ linesVersion: current.linesVersion + 1 }));
       },
-      () => {
+      (error) => {
+        if (error?.code === FONTS_LATE) {
+          // the fonts of the page have not arrived yet: that is not "a page without text". Nothing is kept, the
+          // next question asks the viewer again, and the user is told why a line cannot be picked (said once
+          // while the hint shows)
+          if (lines.get(pageId) === record) lines.delete(pageId);
+          actions.hint(`lines-late:${pageId}`, actions.describeError(error), "warning");
+          return;
+        }
         record.ready = true;
       }
     );
@@ -366,6 +387,19 @@ function createRuntime(editor) {
 
   // --- text editing -----------------------------------------------------------------------------------------
 
+  /** Work that ends in a store command some time later (fonts are being fetched): settleInput() waits for it. */
+  function track(promise) {
+    const entry = Promise.resolve(promise)
+      .catch(() => {})
+      .finally(() => {
+        unsettled.delete(entry);
+        reportPending();
+      });
+    unsettled.add(entry);
+    reportPending();
+    return promise;
+  }
+
   function withFonts(textObject, command, otherwise) {
     const run = () => {
       try {
@@ -385,10 +419,12 @@ function createRuntime(editor) {
       run();
       return;
     }
-    actions.ensureFonts(textObject).then((ok) => {
-      if (ok) run();
-      else otherwise?.();
-    });
+    track(
+      actions.ensureFonts(textObject).then((ok) => {
+        if (ok) run();
+        else otherwise?.();
+      })
+    );
   }
 
   const answerCreated = (ids) => ui.runInteraction({ type: "created", ids });
@@ -403,14 +439,37 @@ function createRuntime(editor) {
     if (interaction().editingId !== NEW_ID) answerCreated(ids);
   };
 
+  /**
+   * True while the open box holds text that a commit would put into the document, or take out of it: a new box
+   * with something in it, a line of the document that reads differently now, an existing box whose text
+   * changed. An empty new box is nothing to lose.
+   */
+  function sessionDiffers() {
+    if (!session || session.done) return false;
+    const text = normalizeText(session.text ?? "");
+    if (!session.isNew) return text !== session.base.text;
+    if (isBlankText(text)) return false;
+    return !(session.base.replaces && text === session.base.replaces.sourceText);
+  }
+
+  /**
+   * The guards of the shell (beforeunload, the Back button) cannot wait for a commit: they are told while the
+   * open box differs, and while a box that was committed waits for its fonts before the store gets it.
+   */
+  function reportPending() {
+    ui.setPendingInput?.(FEATURE_ID, sessionDiffers() || unsettled.size > 0);
+  }
+
   function startSession(next) {
     session = { ...next, text: next.base.text, done: false };
     editorHandle = null;
+    reportPending();
   }
 
   function endSession() {
     session = null;
     editorHandle = null;
+    reportPending();
     setBag({ draft: null, liveText: null });
     // the editor element is gone: give the keyboard back to the pages unless the user put it elsewhere
     setTimeout(() => {
@@ -511,15 +570,28 @@ function createRuntime(editor) {
       endSession();
       const unchangedLine = current.base.replaces && text === current.base.replaces.sourceText;
       if (!draft || isBlankText(text) || unchangedLine) {
+        current.created = Promise.resolve(EMPTY_LIST);
         answerTextCreated([]);
         return;
       }
       const object = { ...draft, text };
       delete object.id;
+      // what the draft became (applyStyle: a value that was typed for the draft follows it into the document)
+      let made;
+      current.created = new Promise((resolve) => {
+        made = resolve;
+      });
       withFonts(
         object,
-        () => answerTextCreated(store.addObjects([object])),
-        () => answerTextCreated([])
+        () => {
+          const ids = store.addObjects([object]);
+          made(ids);
+          answerTextCreated(ids);
+        },
+        () => {
+          made(EMPTY_LIST);
+          answerTextCreated([]);
+        }
       );
       return;
     }
@@ -558,6 +630,8 @@ function createRuntime(editor) {
     if (!session || session.done) return;
     session.text = text;
     session.held = false; // typing: the box has the keyboard again
+    // (also what an input method is still composing: it is on the screen and a commit would keep it)
+    reportPending();
     if (!composing) setBag({ liveText: text });
   }
 
@@ -606,6 +680,19 @@ function createRuntime(editor) {
     return true;
   }
 
+  /**
+   * The overlay's part of the kernel's settle step (ui/actions.js settleInput, the `settleInput` member of the
+   * manifest): before the editor reads the document for an output, replaces it or leaves it, the box that is
+   * being typed in is committed the way a press elsewhere commits it (what an input method is still composing
+   * is in the element and goes along), and the promise resolves when the document HOLDS the result: a box
+   * whose fonts are still on their way is waited for, and so is a style change that waits for a font.
+   * @returns {Promise<void>} never rejects
+   */
+  async function settleInput() {
+    commitText();
+    while (unsettled.size) await Promise.all([...unsettled]);
+  }
+
   const editingSession = () => (session && !session.done ? session : null);
 
   // --- styles -----------------------------------------------------------------------------------------------
@@ -632,14 +719,19 @@ function createRuntime(editor) {
     const state = store.getState();
     const updates = styleUpdates(state, ids, patch);
     if (!updates.length) return false;
+    let waited = false;
     for (const update of updates) {
       const object = state.objects[update.id];
       if (object.type !== "text" || !FONT_KEYS.some((key) => key in update.patch)) continue;
+      waited = true;
       if (!(await actions.ensureFonts({ ...object, ...update.patch }))) return false;
     }
+    // (an object that was deleted while its font was fetched takes the change with it)
+    const live = waited ? updates.filter((update) => store.getState().objects[update.id]) : updates;
+    if (!live.length) return false;
     try {
       // consecutive changes of one property of one selection are one undo step
-      store.updateObjects(updates, { coalesceKey: `style:${Object.keys(patch).sort().join(",")}:${ids.join(",")}` });
+      store.updateObjects(live, { coalesceKey: `style:${Object.keys(patch).sort().join(",")}:${ids.join(",")}` });
       return true;
     } catch (error) {
       actions.reportError(error);
@@ -648,39 +740,66 @@ function createRuntime(editor) {
   }
 
   /**
-   * Changes style properties of what the properties panel shows: the box that is being typed, else the
-   * selection, else the defaults of the active tool.
+   * Changes style properties of a target of the properties panel (styleTarget()). Without `target`: what the
+   * panel shows right now (a button, a swatch, a shortcut act at once).
+   *
+   * A field that commits late (a typed number or colour code: on Enter, on blur, in the settle step of the
+   * kernel) hands over the target it was rendered for when the value was typed, and the value goes THERE,
+   * whatever is selected by now: a click on another object selects that object before the field loses the
+   * focus, and the value typed for the first one must not land on the second. What no longer exists is left
+   * out; when nothing of the target is left the value is dropped (false).
    */
-  async function applyStyle(patch) {
+  async function applyStyle(patch, target = styleTarget()) {
     for (const key of ["color", "stroke", "fill"]) if (typeof patch[key] === "string") rememberColor(patch[key]);
-    const current = editingSession();
-    if (current?.isNew) {
-      const draft = bag().draft;
-      if (!draft) return false;
-      const clean = sanitizeStyle("text", patch);
-      if (!Object.keys(clean).length) return false;
-      setBag({ draft: Object.freeze({ ...draft, ...clean }) });
-      // a box of the Text tool sets the style of the next one; a replaced line keeps to itself
-      if (!draft.replaces) ui.setToolDefaults("text", clean);
-      return true;
+    const existing = () => target.objects.map((object) => object.id).filter((id) => store.getState().objects[id]);
+    switch (target.source) {
+      case "draft": {
+        const owner = target.session;
+        if (owner && owner === editingSession()) {
+          const draft = bag().draft;
+          if (!draft) return false;
+          const clean = sanitizeStyle("text", patch);
+          if (!Object.keys(clean).length) return false;
+          setBag({ draft: Object.freeze({ ...draft, ...clean }) });
+          // a box of the Text tool sets the style of the next one; a replaced line keeps to itself
+          if (!draft.replaces) ui.setToolDefaults("text", clean);
+          return true;
+        }
+        // the typing ended meanwhile (a press on a page commits the box before the field loses the focus): the
+        // value follows the box into the document, also when the box still waits for its font; a box that was
+        // given up takes the value with it
+        if (!owner?.created) return false;
+        return track(owner.created.then((ids) => (ids.length ? updateStyle(ids, patch) : false)));
+      }
+      case "editing":
+      case "selection": {
+        const ids = existing();
+        return ids.length ? track(updateStyle(ids, patch)) : false;
+      }
+      case "tool":
+        return ui.setToolDefaults(target.kind, patch);
+      default:
+        return false;
     }
-    if (current) return updateStyle([current.id], patch);
-    const ids = selectedIds();
-    if (ids.length) return updateStyle(ids, patch);
-    const kind = toolKindOf(interaction().tool);
-    return kind ? ui.setToolDefaults(kind, patch) : false;
   }
 
-  /** The object types the properties panel shows: [{ object }] of the draft / the selection, or the tool's kind. */
+  const NO_TARGET = Object.freeze({ source: "none", objects: EMPTY_LIST, kind: null, session: null });
+
+  /**
+   * What the properties panel shows and edits: the box that is being typed (`draft`: typed for the first time,
+   * `editing`: an existing box), else the selection, else the settings of the active tool (`kind`).
+   * { source, objects, kind, session }: `session` names the typing session of a box, so that applyStyle() finds
+   * the box again after the typing ended. Hand the target to applyStyle() for a value that is committed later.
+   */
   function styleTarget() {
     const current = editingSession();
     const state = store.getState();
-    if (current?.isNew) return bag().draft ? { source: "draft", objects: [bag().draft], kind: null } : { source: "none", objects: [], kind: null };
-    if (current) return state.objects[current.id] ? { source: "editing", objects: [state.objects[current.id]], kind: null } : { source: "none", objects: [], kind: null };
+    if (current?.isNew) return bag().draft ? { source: "draft", objects: [bag().draft], kind: null, session: current } : NO_TARGET;
+    if (current) return state.objects[current.id] ? { source: "editing", objects: [state.objects[current.id]], kind: null, session: current } : NO_TARGET;
     const ids = selectedIds();
-    if (ids.length) return { source: "selection", objects: ids.map((id) => state.objects[id]), kind: null };
+    if (ids.length) return { source: "selection", objects: ids.map((id) => state.objects[id]), kind: null, session: null };
     const kind = toolKindOf(interaction().tool);
-    return kind ? { source: "tool", objects: [], kind } : { source: "none", objects: [], kind: null };
+    return kind ? { source: "tool", objects: EMPTY_LIST, kind, session: null } : NO_TARGET;
   }
 
   /** Toggles a flag of the text style (Ctrl+B / I / U) or steps the font size. */
@@ -688,7 +807,7 @@ function createRuntime(editor) {
     const target = styleTarget();
     const texts = target.source === "tool" ? [ui.getToolStyle("text")] : target.objects.filter((object) => object.type === "text");
     if (!texts.length || (target.source === "tool" && target.kind !== "text")) return false;
-    applyStyle({ [key]: !texts.every((object) => object[key]) });
+    applyStyle({ [key]: !texts.every((object) => object[key]) }, target);
     return true;
   }
 
@@ -698,7 +817,7 @@ function createRuntime(editor) {
     if (!texts.length || (target.source === "tool" && target.kind !== "text")) return false;
     const size = texts[0].size;
     const step = size >= 36 ? 4 : size >= 18 ? 2 : 1;
-    applyStyle({ size: Math.max(4, size + direction * step) });
+    applyStyle({ size: Math.max(4, size + direction * step) }, target);
     return true;
   }
 
@@ -726,8 +845,9 @@ function createRuntime(editor) {
     return deleted;
   }
 
+  /** Said right after the deletion: the Undo of the toast is the undo of THAT step (actions.toast `undoStep`). */
   function announceDeleted(count) {
-    actions.toast(count === 1 ? t("Object deleted") : t("Objects deleted: {count}", { count }), { onUndo: () => actions.undo() });
+    actions.toast(count === 1 ? t("Object deleted") : t("Objects deleted: {count}", { count }), { undoStep: true });
   }
 
   function duplicateSelection() {
@@ -804,6 +924,11 @@ function createRuntime(editor) {
   function clipboardEvent(event, cut) {
     const forced = pendingCopy;
     pendingCopy = null;
+    // a cut while an object is being moved or a mark drawn would take the document from under the gesture
+    if (cut && gestureRunning(ui.getState().interaction)) {
+      event.preventDefault?.();
+      return true;
+    }
     if (!forced && isTyping(event.target)) return false;
     const ids = selectedIds();
     if (!ids.length) return false;
@@ -873,6 +998,12 @@ function createRuntime(editor) {
   /** The "paste" event of the document. @returns {boolean} true when the editor took it */
   function pasteEvent(event) {
     if (isTyping(event.target)) return false;
+    // NOTES M2: while a pointer gesture runs (a mark being drawn, an object being moved) the keyboard runs no
+    // command; the browser's own paste event (Ctrl+V, the Edit menu) does not change the document either
+    if (gestureRunning(ui.getState().interaction)) {
+      event.preventDefault?.();
+      return true;
+    }
     const data = event.clipboardData;
     if (!data || !store.getState().pages.length) return false;
     const pictures = [...(data.files || [])].filter(looksLikeImage);
@@ -1110,7 +1241,11 @@ function createRuntime(editor) {
     const hover = now.hover?.pageId === pageId ? now.hover : null;
     const next = {
       selection,
-      single: current.selection.length === 1,
+      // the handles of the ONE selected object: only on the page that holds it. A page without a selected object
+      // keeps its slice when the selection elsewhere changes (review of E-sign round 2: `single` of the whole
+      // selection made every page overlay re-render whenever one object was selected or let go, 1.1 to 1.7 s on a
+      // 3000-page document)
+      single: selection.length === 1 && current.selection.length === 1,
       mode: selection.length || touched || editingHere ? current.mode : "idle",
       editingId: editingHere ? current.editingId : null,
       draft: now.draft?.pageId === pageId ? now.draft : null,
@@ -1154,6 +1289,7 @@ function createRuntime(editor) {
   function reset() {
     session = null;
     editorHandle = null;
+    reportPending();
     origin = null;
     lines.clear();
     annotations.clear();
@@ -1228,6 +1364,7 @@ function createRuntime(editor) {
     releaseHeldText,
     focusText,
     commitText,
+    settleInput,
     editingEmpty,
     editingSession,
     toggleTextStyle,

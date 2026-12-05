@@ -80,7 +80,7 @@ export default function PropertiesDialog({ onClose }) {
     ["page-size", t("Size of this page"), size ? `${size.format ? `${size.format}, ` : ""}${t("{width} × {height} mm", { width: millimetres(size.width), height: millimetres(size.height) })}` : ""],
     ["signatures", t("Digital signatures"), formatNumber(signatures)],
     ["sources", t("Source files"), formatNumber(used.length)],
-    ["blank", t("Pages that come from no file"), blank ? formatNumber(blank) : ""]
+    ["blank", t("Pages added in the editor"), blank ? formatNumber(blank) : ""]
   ];
 
   const protection = (source, facts) => {

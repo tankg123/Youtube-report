@@ -67,7 +67,7 @@ import { cleanFonts, fontNamesIn, usedBy } from "./fontCleanup.js";
 import { formatNumber } from "./contentStream.js";
 import { A, GLYPH_RULE, glyphInTargets, normRect } from "./pdfAccess.js";
 import { pageGlyphs, resolvePdfjs } from "./pdfjsGlyphs.js";
-import { PROGRESS_STAGES, fallbackReason, reason } from "./codes.js";
+import { PROGRESS_STAGES, fallbackReason, reason, withSamples } from "./codes.js";
 
 const { PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, ParseSpeeds, degrees } = pdfLib;
 
@@ -584,11 +584,14 @@ export async function redactPdf(pdfBytes, targets, env) {
       plans.get(p).forced = true;
     }
     plans = new Map([...plans].sort((a, b) => a[0] - b[0]));
+    // every reading of a page waits for fonts pdf.js resolves late (pdfjsGlyphs.js), at most cfg.verify.fontWait,
+    // and stops waiting with CANCELLED when the job is cancelled (round 4, M24)
+    const reading = { fontWait: cfg.verify.fontWait, signal: cfg.signal };
     const pagesIn = new Map();
     const before = new Map();
     const readPage = (p) => fromInput(async () => {
       if (!pagesIn.has(p)) pagesIn.set(p, await pjsIn.getPage(p + 1));
-      if (!before.has(p)) before.set(p, await snapshotPage(pagesIn.get(p), pdfjs));
+      if (!before.has(p)) before.set(p, await snapshotPage(pagesIn.get(p), pdfjs, reading));
       return pagesIn.get(p);
     });
     let read = 0;
@@ -762,7 +765,7 @@ export async function redactPdf(pdfBytes, targets, env) {
           throwIfAborted(cfg.signal);
           const p = plan.pageIndex;
           const page = await pjsCandidate.getPage(p + 1);
-          const after = await snapshotPage(page, pdfjs);
+          const after = await snapshotPage(page, pdfjs, reading);
           const strictRects = rectsOf(plan.strict);
           const v = verifyPageText(before.get(p), after, [...strictRects, ...rectsOf(plan.erase)], { ...cfg.verify, annotationRects: strictRects });
           if (v.stats.fontsLost > 0 && job.fontCleanup && fonts.cleaned.length) {
@@ -772,7 +775,8 @@ export async function redactPdf(pdfBytes, targets, env) {
           }
           if (!v.ok) {
             docMatchesPlans = false;
-            if (cfg.path === "precise") fail("REDACT_VERIFICATION_FAILED", { page: p + 1, check: "precise-only" }, { detail: v.failures[0].message });
+            // (path "precise" refuses only what would need a picture of the page: an erase target that fails is
+            // dropped to "cover-needed" there as well, and a strict target that still fails without them is refused)
             if (plan.erase.length) {
               // the erase targets go before the page is given up: first those the leftover glyphs point at
               // (first round, nothing else wrong), then all of them
@@ -787,6 +791,7 @@ export async function redactPdf(pdfBytes, targets, env) {
               dropErase(plan, culprits, verifyReason(v, p));
               if (plan.mode === "precise") again = true;
             } else {
+              if (cfg.path === "precise") fail("REDACT_VERIFICATION_FAILED", { page: p + 1, check: "precise-only" }, { detail: v.failures[0].message });
               toRaster(plan, verifyReason(v, p));
             }
           } else if (plan.strict.length) {
@@ -956,7 +961,7 @@ export async function redactPdf(pdfBytes, targets, env) {
         if (comparable) {
           try {
             const page = await pjsOut.getPage(p + 1);
-            const after = await snapshotPage(page, pdfjs);
+            const after = await snapshotPage(page, pdfjs, reading);
             const strictRects = rectsOf(plan.strict);
             const rects = [...strictRects, ...rectsOf(plan.erase)];
             let v;
@@ -1011,7 +1016,7 @@ export async function redactPdf(pdfBytes, targets, env) {
           let page = null;
           try {
             page = await document.getPage(p + 1);
-            return await pageGlyphs(page, pdfjs, { annotations: false, compact: true });
+            return await pageGlyphs(page, pdfjs, { annotations: false, compact: true, ...reading });
           } catch (error) {
             if (isPdfEditorError(error)) throw error;
             return null; // pdf.js cannot read the page
@@ -1100,7 +1105,7 @@ export async function redactPdf(pdfBytes, targets, env) {
     if (built.out) {
       const removed = [];
       for (const plan of plans.values()) if (plan.mode !== "untouched") removed.push(...cfg.removedBy(plan));
-      for (const repeat of findTextElsewhere(built.out, removed)) report.warnings.push(reason("REDACT_TEXT_ELSEWHERE", repeat));
+      for (const repeat of findTextElsewhere(built.out, removed)) report.warnings.push(withSamples(reason("REDACT_TEXT_ELSEWHERE", repeat), repeat.samples));
       // files attached to the document travel with it unread: most formats cannot be searched for the text
       const attached = entries.some(isStrict) ? countEmbeddedFiles(built.out) : 0;
       if (attached) report.warnings.push(reason("REDACT_ATTACHMENTS_NOT_CHECKED", { count: attached }));

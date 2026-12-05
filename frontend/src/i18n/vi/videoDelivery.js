@@ -2,6 +2,20 @@
 // Keys are the exact English texts used in the source (t("…") / tk("…")) or produced at runtime (tm()).
 // Keep {placeholders} identical to the key. Identity entries ("ISRC": "ISRC") are fine.
 export default {
+  "All assets in this batch": "Tất cả asset trong batch",
+  "Get claims": "Lấy claim",
+  "Total claims: {count}": "Tổng số claim: {count}",
+  "Claims found so far: {count}": "Số claim đã tìm được: {count}",
+  "This video batch has no CMS assets yet.": "Batch video này chưa có asset trên CMS.",
+  "{claims} claims across {videos} videos": "{claims} claim trên {videos} video",
+  "Some video details could not be loaded: {error}": "Không tải được một số thông tin video: {error}",
+  "YouTube did not return video IDs for these claims.": "YouTube không trả về Video ID cho các claim này.",
+  "Ownership and email": "Ownership và email",
+  "Back to claims": "Quay lại danh sách claim",
+  "Checking ownership contacts…": "Đang tra cứu email liên hệ ownership…",
+  "Show more claimed videos": "Xem thêm video bị claim",
+  "Video batch not found.": "Không tìm thấy batch video.",
+  "Select an asset from this video batch.": "Chọn một asset thuộc batch video này.",
   // ---------------------------------------------------------------- VideoBatchForm: stepper + constants
   "Batch": "Batch",
   "Name, asset type, prefix": "Tên, loại asset, tiền tố",

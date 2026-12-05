@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CODES, STAGES, buildOutput, detectSignatures, inspectSource } from "../src/pages/pdfEditor/engine/pipeline/index.js";
 import * as exportEngine from "../src/pages/pdfEditor/engine/export/index.js";
+import { redactPdf } from "../src/pages/pdfEditor/engine/redact/index.js";
 import { VIETNAMESE_SAMPLE, canRender, makeTextPdf, pdfLib, squash } from "./helpers/pdfTestKit.mjs";
 import { VIETNAMESE_PANGRAM } from "./helpers/pdfTextKit.mjs";
 import { boxOf, findOrphans, found, makePdf, regionOf } from "./helpers/pdfRedactKit.mjs";
@@ -389,6 +390,65 @@ test("rasterPages: the listed pages become pictures in the one call of the engin
   assert.deepEqual(forced.report.redaction.pages.map((page) => page.path), ["raster", "raster"]);
 });
 
+test("allowRaster false: no page becomes a picture, and a mark that can be applied precisely still works", async () => {
+  // the caller knows that pdf.js may draw pages without some of their text or pictures (its runtime folder is
+  // not reachable): a precise removal is verified without a picture of the page, everything else is refused
+  const { job, plain, viet, plainRect } = await twoPageJob();
+  job.marks = [{ pageIndex: 0, rect: plainRect, mode: "redact", color: "#112233", objectId: "mark-1" }];
+  const spy = spyEngines();
+  const { bytes, report } = await buildOutput(job, pipelineEnv(), fixedOptions({ allowRaster: false, engines: spy.engines }));
+  assert.deepEqual(spy.calls.filter((call) => call.name === "redactPdf").map((call) => call.args[2].path), ["precise"], "the engine is told never to rasterise");
+  assert.deepEqual(report.redaction.pages, [{ pageIndex: 0, path: "precise", reasons: [], areas: 1, replacedLines: 0 }]);
+  const texts = await pageTexts(bytes);
+  assert.ok(!texts[0].includes(squash(plain.secret)) && texts[1].includes(squash(viet.secret)));
+  assert.equal(found(bytes, plain.secret), false);
+
+  // a mark over a picture can only be applied by turning the page into a picture: refused, nothing returned
+  const picture = await pictureUnderMarkPdf();
+  const pictureJob = makeJob({
+    sources: [sourceOf("pic", picture.bytes, 1)],
+    pages: [{ source: "pic", index: 0, rotate: 0 }],
+    marks: [{ pageIndex: 0, rect: await boxOf(picture.bytes, picture.target, { pad: 0.5 }), mode: "redact", color: "#000000", objectId: "mark-1" }]
+  });
+  const refused = await rejectsWith(buildOutput(pictureJob, pipelineEnv(), fixedOptions({ allowRaster: false })), "PIPELINE_RASTER_UNAVAILABLE", { page: 1 });
+  assert.equal(refused.cause?.code, "REDACT_VERIFICATION_FAILED", "the engine's own refusal is kept as the cause");
+  assert.ok((await buildOutput(pictureJob, pipelineEnv(), fixedOptions())).report.redaction.pages.every((page) => page.path === "raster"), "control: with pictures allowed the page becomes one");
+
+  // what asks for pictures outright is refused before the redaction engine runs
+  for (const [options, page] of [[{ redactPath: "raster" }, 0], [{ rasterPages: [1] }, 2]]) {
+    const early = spyEngines();
+    await rejectsWith(buildOutput(job, pipelineEnv(), fixedOptions({ allowRaster: false, engines: early.engines, ...options })), "PIPELINE_RASTER_UNAVAILABLE", { page });
+    assert.deepEqual(early.calls.map((call) => call.name), [], JSON.stringify(options));
+  }
+
+  // a replaced line that cannot be erased: covered as always; removing it for real would need a picture
+  const cover = await coverJob("#ffeecc");
+  const covered = await buildOutput(cover.job, pipelineEnv(), fixedOptions({ allowRaster: false }));
+  assert.deepEqual(covered.report.redaction.targets.map((row) => row.outcome), ["cover-needed"]);
+  await rejectsWith(buildOutput(cover.job, pipelineEnv(), fixedOptions({ allowRaster: false, eraseFallback: "redact" })), "PIPELINE_RASTER_UNAVAILABLE", { page: 1 });
+
+  // an engine that hands back a picture all the same is not believed
+  const lying = spyEngines({
+    redactPdf: async (...args) => {
+      const result = await redactPdf(...args);
+      return { ...result, report: { ...result.report, pages: result.report.pages.map((entry) => ({ ...entry, path: "raster" })), targets: result.report.targets.map((entry) => ({ ...entry, outcome: "raster" })) } };
+    }
+  });
+  await rejectsWith(buildOutput(job, pipelineEnv(), fixedOptions({ allowRaster: false, engines: lying.engines })), "PIPELINE_RASTER_UNAVAILABLE", { page: 1 });
+
+  // without marks redactPath "raster" has nothing to act on: the option changes nothing ...
+  const plainJob = { ...job, marks: [] };
+  const withOption = await buildOutput(plainJob, pipelineEnv(), fixedOptions({ allowRaster: false, redactPath: "raster" }));
+  const without = await buildOutput(plainJob, pipelineEnv(), fixedOptions({ redactPath: "raster" }));
+  assert.deepEqual(withOption.bytes, without.bytes);
+  // ... but pages listed in rasterPages become pictures also without marks (review 2, privacy#5), so with
+  // allowRaster false they are refused before any work, as with marks
+  const early = spyEngines();
+  await rejectsWith(buildOutput(plainJob, pipelineEnv(), fixedOptions({ allowRaster: false, rasterPages: [0], engines: early.engines })), "PIPELINE_RASTER_UNAVAILABLE", { page: 1 });
+  assert.deepEqual(early.calls.map((call) => call.name), []);
+  await rejectsWith(buildOutput(job, pipelineEnv(), fixedOptions({ allowRaster: "no" })), "PIPELINE_JOB_INVALID", { reason: "option", problems: ["allowRaster"] });
+});
+
 test("the report carries what the engine says about fonts and about text repeated elsewhere", async () => {
   const { job, plainRect, vietRect } = await twoPageJob();
   job.marks = [
@@ -704,9 +764,13 @@ test("options reach the engines: outline, forms, attachments, producer, the trai
   const idSeed = new Uint8Array(16).fill(0xab);
   const now = new Date(Date.UTC(2027, 0, 1));
   const { bytes } = await buildOutput(job, pipelineEnv(), {
-    keepOutline: false, keepForms: false, keepAttachments: true, dropOrphanBookmarks: true, producer: "Trình chỉnh sửa thử nghiệm", now, idSeed, random, engines: spy.engines
+    keepOutline: false, keepForms: false, keepAttachments: true, dropOrphanBookmarks: true, producer: "Trình chỉnh sửa thử nghiệm", now, idSeed, random, engines: spy.engines,
+    keepEsignMarker: false
   });
   const assembleOptions = spy.calls[0].args[1];
+  // (round-2 fix pass of E-sign: the export keeps the marker of an e-signed source unless told not to; E-sign's own
+  // build of the document it signs tells it not to)
+  assert.equal(assembleOptions.keepEsignMarker, false);
   assert.equal(assembleOptions.keepOutline, false);
   assert.equal(assembleOptions.keepForms, false);
   assert.equal(assembleOptions.keepAttachments, true);

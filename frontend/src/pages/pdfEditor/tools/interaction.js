@@ -104,6 +104,24 @@ export const HINTS = Object.freeze({
 
 const GESTURE_MODES = new Set(["pressing", "moving", "resizing", "rotating", "marquee", "drawing", "erasing", "panning"]);
 
+/**
+ * True while a pointer gesture is in progress: a press that was not released yet (a mark, a shape or a pen
+ * stroke that is being drawn, an object that is being moved, resized or rotated, a selection rectangle, the
+ * eraser, a picture that is being placed with the button down). The document does not hold yet what such a
+ * gesture makes of it: nothing reads the document for an output meanwhile (ui/actions.js buildOutput), and the
+ * keyboard runs no command except the keys that belong to the gesture (GESTURE_SHORTCUTS).
+ * A picture that only follows the pointer (mode "placing" before the press) is no gesture: it can stay for
+ * as long as the user likes.
+ */
+export function gestureRunning(state) {
+  if (!state) return false;
+  if (GESTURE_MODES.has(state.mode)) return true;
+  return state.mode === "placing" && Boolean(state.gesture?.start);
+}
+
+/** The shortcut ids that still run while a gesture is in progress, because they belong to it: Escape gives it up. */
+export const GESTURE_SHORTCUTS = Object.freeze(["escape"]);
+
 export function initialState() {
   return {
     tool: "select",

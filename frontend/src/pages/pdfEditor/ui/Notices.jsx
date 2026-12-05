@@ -32,7 +32,7 @@ export default function Notices() {
             <Icon size={16} strokeWidth={2} aria-hidden="true" />
             <p>{notice.code ? messages.describeCode(notice.code, notice.params || {}) : t(notice.text, notice.textParams || undefined)}</p>
             {notice.dismissible ? (
-              <button type="button" className="pdfx-notice-close" aria-label={t("Dismiss")} data-testid="pdfx-action-dismiss-notice" onClick={() => ui.dismissNotice(notice.id)}>
+              <button type="button" className="pdfx-notice-close" aria-label={t("Close")} data-testid="pdfx-action-dismiss-notice" onClick={() => ui.dismissNotice(notice.id)}>
                 <X size={14} strokeWidth={2} aria-hidden="true" />
               </button>
             ) : null}

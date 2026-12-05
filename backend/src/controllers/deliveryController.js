@@ -5,6 +5,7 @@ const media = require("../services/deliveryMediaService");
 const jobs = require("../services/deliveryJobService");
 const store = require("../services/deliveryStore");
 const mediaDuration = require("../services/mediaDurationService");
+const { listVideoDeliveryClaims } = require("../services/videoDeliveryClaims");
 
 const {
   cleanText,
@@ -2138,6 +2139,33 @@ function listProducts(req, res) {
   });
 }
 
+async function getVideoBatchClaims(req, res) {
+  const id = parseId(req.params.id);
+  const product = parseProductRow(getProductRow(id));
+  if (product?.kind !== "video") return res.status(404).json({ success: false, message: "Video batch not found." });
+  const assets = new Set(listTrackRows(id).map((track) => cleanText(track.asset_id)).filter(Boolean));
+  const assetId = req.query.asset_id;
+  if (assetId !== undefined && (typeof assetId !== "string" || !assets.has(assetId))) {
+    return res.status(400).json({ success: false, message: "Select an asset from this video batch." });
+  }
+
+  res.set("Cache-Control", "no-store");
+  if (!assets.size) return res.json({ success: true, claim_count: 0, assets: [], videos: [] });
+  const controller = new AbortController();
+  const abort = () => { if (!res.writableEnded) controller.abort(); };
+  res.once("close", abort);
+  try {
+    const result = await listVideoDeliveryClaims({
+      networkId: product.network_id, assetIds: assetId === undefined ? [...assets] : [assetId], signal: controller.signal
+    });
+    if (!controller.signal.aborted) res.json({ success: true, ...result });
+  } catch (error) {
+    if (!controller.signal.aborted) fail(res, error);
+  } finally {
+    res.off("close", abort);
+  }
+}
+
 function getProduct(req, res) {
   const id = parseId(req.params.id);
   noteInterruptedIfStale(getProductRow(id));
@@ -2184,6 +2212,7 @@ module.exports = {
   exportProductLogs,
   getOptions,
   getProduct,
+  getVideoBatchClaims,
   getProductProgress,
   getTrackAudio,
   listProductLogRuns,

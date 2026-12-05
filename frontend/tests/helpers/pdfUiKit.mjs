@@ -78,6 +78,7 @@ export function fakeViewer(files = {}) {
   let fitWidth = 1;
   let currentPageNumber = 1;
   let pageCount = 0;
+  let textLines = []; // the text lines every page reports (viewer/textLines.js shapes)
   const viewer = {
     calls,
     open,
@@ -146,6 +147,14 @@ export function fakeViewer(files = {}) {
     clearSearch: () => calls.push(["clearSearch"]),
     retryPage: (pageId) => calls.push(["retryPage", pageId]),
     getContainer: () => null,
+    // what the overlay runtime (overlay/runtime.js) asks of the viewer
+    getScale: () => 1,
+    getTextLines: async () => textLines,
+    sampleColors: async () => ({ found: false }),
+    getPdfDocument: () => null,
+    setTextLines(lines) {
+      textLines = lines;
+    },
     canPrint: () => true,
     printBytes: async (bytes) => {
       calls.push(["printBytes", bytes.byteLength]);
@@ -187,15 +196,20 @@ export function fakePipeline(plan = {}) {
 
 /**
  * The kernel without React: the real document store and UI store, the real actions, and stand-ins around them.
- * @param {{ files?, plan?, manifests?, storage?, idleDelay?: number, checkText?: Function }} [options]  files: what
+ * @param {{ files?, plan?, manifests?, storage?, idleDelay?: number, checkText?: Function, fontsReady?: Function,
+ *           ensureFonts?: Function, checkAssets?: Function, settleNoticeDelay?: number }} [options]  files: what
  *        the stand-in viewer opens; plan: what the stand-in pipeline answers; idleDelay: milliseconds before idle
- *        work runs; checkText: the `check` of the text service (which text boxes become pictures)
+ *        work runs; checkText: the `check` of the text service (which text boxes become pictures); fontsReady /
+ *        ensureFonts: its `isReady` and `ensureFonts` (default: every face is there at once); checkAssets: the
+ *        check of the pdf.js runtime folder (default: none, the folder counts as complete); settleNoticeDelay:
+ *        milliseconds before a settle step that still waits shows the busy state (default: the editor's own);
+ *        focusedElement: () => the control that has the keyboard, for the platform (default: nothing has it)
  * @returns {{ store, ui, viewer, pipeline, actions, saved, openedTabs, features, storage, answer }}
  *   saved    what saveBytes handed to the user: [{ fileName, blob }]; openedTabs: the files shown in a new tab
  *   answer   answers dialogs as they open: answer({ confirm: true, leave: "stay", password: "secret" | null })
  *            (a function gets the props of the dialog); asked: the dialogs that were opened, in order
  */
-export function makeKernel({ files = {}, plan = {}, manifests = [], storage = memoryStorage(), idleDelay = null, checkText = null } = {}) {
+export function makeKernel({ files = {}, plan = {}, manifests = [], storage = memoryStorage(), idleDelay = null, checkText = null, fontsReady = null, ensureFonts = null, checkAssets = undefined, settleNoticeDelay = undefined, focusedElement = null } = {}) {
   const store = createEditorStore({ measureText: fakeMeasure });
   const viewer = fakeViewer(files);
   const pipeline = fakePipeline(plan);
@@ -216,16 +230,24 @@ export function makeKernel({ files = {}, plan = {}, manifests = [], storage = me
     saveBlob: (blob, fileName) => saved.push({ fileName, blob }),
     // idleDelay: the browser is busy for that many milliseconds before the idle work runs
     idle: (callback) => (idleDelay === null ? queueMicrotask(callback) : setTimeout(callback, idleDelay)),
-    focusedElement: () => null,
+    // focusedElement: a function that answers the control that has the keyboard (default: nothing has it)
+    focusedElement: () => (typeof focusedElement === "function" ? focusedElement() : null),
     restoreFocus: () => {}
   };
   const elements = new Map();
   const editor = {};
+  const textService = {
+    isReady: fontsReady || (() => true),
+    ensureFonts: ensureFonts || (async () => []),
+    layout: (object) => fakeLayout(object),
+    layoutForExport: async (object) => fakeLayout(object),
+    check: checkText || (() => ({ ok: true, fallback: [], unsupported: [] }))
+  };
   const actions = createActions({
     store,
     viewer,
     ui,
-    textService: { ensureFonts: async () => [], layoutForExport: async (object) => fakeLayout(object), check: checkText || (() => ({ ok: true, fallback: [], unsupported: [] })) },
+    textService,
     messages: fakeMessages,
     features,
     loadPipeline: async () => pipeline,
@@ -233,9 +255,11 @@ export function makeKernel({ files = {}, plan = {}, manifests = [], storage = me
     getElement: (name) => elements.get(name) ?? null,
     hasDialog: (id) => KERNEL_DIALOG_IDS.includes(id) || Boolean(features.dialogs[id]),
     platform,
-    getEditor: () => editor
+    checkAssets,
+    getEditor: () => editor,
+    settleNoticeDelay
   });
-  Object.assign(editor, { store, viewer, ui, actions, features });
+  Object.assign(editor, { store, viewer, ui, actions, features, textService });
   // what ui/EditorContext.jsx does while mounted
   store.subscribe(() => {
     viewer.setPages(store.getState().pages);

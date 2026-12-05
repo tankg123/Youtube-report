@@ -320,7 +320,7 @@ test("EXPORT_SOURCE_INCONSISTENT: a file of which the viewer and the writer read
 test("EXPORT_RESOURCES_NOT_PRUNED / EXPORT_PAGE_CONTENT_UNREADABLE: a page whose content cannot be read", async () => {
   const opaque = await buildSharedResourcesFixture({ unreadablePage: 0 });
   const { report } = await assembleDocument({ ...jobOf(opaque.bytes), objects: [[rect()]] }, OPTIONS);
-  expectWarning(report, "EXPORT_RESOURCES_NOT_PRUNED", { source: "s", pages: 1 });
+  expectWarning(report, "EXPORT_RESOURCES_NOT_PRUNED", { source: "s", pages: 1, pageIndexes: [0], certain: true });
   expectWarning(report, "EXPORT_PAGE_CONTENT_UNREADABLE", { page: 0 });
 });
 

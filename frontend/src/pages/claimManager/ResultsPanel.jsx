@@ -6,6 +6,8 @@ import { Button, EmptyState, InlineMessage, Spinner, StatTile, TextInput, Toggle
 import { downloadTextFile, formatNumber, rowsToCsv, todayStamp } from "../assetDelivery/utils";
 import { DEFAULT_LIMITS, PAGE_SIZE, QUICK_FILTER_DEBOUNCE_MS, SEARCH_ERROR_SCOPE_LABELS } from "./constants";
 import ClaimsTable from "./ClaimsTable";
+import ThirdPartyUploadsModal from "./ThirdPartyUploadsModal";
+import useThirdPartyUploads from "./useThirdPartyUploads";
 import { Chip, ReleaseButton } from "./shared";
 import {
   claimKey,
@@ -96,6 +98,8 @@ export default function ResultsPanel({
   busy,
   onOpenDetail,
   onOpenThirdPartyUploads,
+  ownershipVideo,
+  onCloseOwnership,
   onReleaseClaims,
   onActivateClaims,
   onRecheckClaim,
@@ -170,6 +174,9 @@ export default function ResultsPanel({
     };
   }
 
+  const visibleVideos = pageGroups || flatPage.items;
+  const uploads = useThirdPartyUploads(onOpenThirdPartyUploads ? result?.networks : null,
+    ownershipVideo ? [ownershipVideo, ...visibleVideos] : visibleVideos);
   const serverErrors = Array.isArray(result?.errors) ? result.errors : [];
   const invalid = Array.isArray(result?.invalid) ? result.invalid : [];
   // The backend copies every network error into videos[].errors as well, so only the top-level list is counted.
@@ -346,6 +353,7 @@ export default function ResultsPanel({
         dimmed={loading}
         onOpenDetail={onOpenDetail}
         onOpenThirdPartyUploads={onOpenThirdPartyUploads}
+        uploadsByVideo={uploads.byVideo}
         onRelease={(claim) => onReleaseClaims([claim])}
         onRecheck={onRecheckClaim}
         onReinstate={onReinstateClaim}
@@ -543,6 +551,10 @@ export default function ResultsPanel({
         </div>
         {body}
       </section>
+      {onOpenThirdPartyUploads && ownershipVideo && (
+        <ThirdPartyUploadsModal video={ownershipVideo} data={uploads.byVideo.get(ownershipVideo.video_id)}
+          onRetry={() => uploads.retry(ownershipVideo.video_id)} onClose={onCloseOwnership} />
+      )}
     </div>
   );
 }

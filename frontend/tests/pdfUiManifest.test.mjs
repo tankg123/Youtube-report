@@ -28,8 +28,10 @@ test("a well-formed manifest has no problems", () => {
     toolActivators: { image: () => {} },
     commands: { copy: () => true },
     effectExecutor: () => {},
+    settleInput: async () => {},
     onDocumentOpened: () => {},
-    onDocumentClosed: () => {}
+    onDocumentClosed: () => {},
+    onEditorClosed: () => {}
   };
   assert.deepEqual(checkManifest(manifest, "overlay"), []);
   assert.deepEqual(Object.keys(manifest).sort(), Object.keys(MANIFEST_MEMBERS).sort(), "the example uses every member");
@@ -52,6 +54,7 @@ test("unknown members and wrong shapes are named", () => {
       toolActivators: { image: true },
       commands: [],
       effectExecutor: {},
+      settleInput: "commitText",
       onDocumentOpened: 1
     },
     "x"
@@ -64,6 +67,7 @@ test("unknown members and wrong shapes are named", () => {
     "x.statusItems: not a list of components",
     "x.commands: not an object",
     "x.effectExecutor: not a function",
+    "x.settleInput: not a function",
     "x.onDocumentOpened: not a function",
     "x.panels.pages: needs { labelKey, icon, component, order }",
     "x.panels.outline: needs { labelKey, icon, component, order }",
@@ -83,7 +87,8 @@ test("manifests merge in order: slots are collected, panels sorted, handlers of 
       contextMenu: A,
       toolActivators: { image: () => calls.push("overlay:image") },
       commands: { copy: () => calls.push("overlay:copy"), delete: () => true },
-      effectExecutor: () => calls.push("overlay:effects")
+      effectExecutor: () => calls.push("overlay:effects"),
+      settleInput: () => calls.push("overlay:settle")
     },
     {
       id: "pages",
@@ -102,8 +107,10 @@ test("manifests merge in order: slots are collected, panels sorted, handlers of 
       banners: [C],
       statusItems: [C],
       toolActivators: { signature: () => calls.push("signing:signature"), image: () => calls.push("signing:image") },
+      settleInput: () => calls.push("signing:settle"),
       onDocumentOpened: () => calls.push("signing:opened"),
-      onDocumentClosed: () => calls.push("signing:closed")
+      onDocumentClosed: () => calls.push("signing:closed"),
+      onEditorClosed: () => calls.push("signing:left")
     }
   ]);
   assert.deepEqual(merged.problems, []);
@@ -121,9 +128,11 @@ test("manifests merge in order: slots are collected, panels sorted, handlers of 
   merged.toolActivators.image.forEach((activate) => activate());
   merged.commands.copy.forEach((command) => command());
   merged.effectExecutors.forEach((execute) => execute());
+  merged.settleInput.forEach((settle) => settle());
   merged.onDocumentOpened.forEach((hook) => hook());
   merged.onDocumentClosed.forEach((hook) => hook());
-  assert.deepEqual(calls, ["overlay:image", "signing:image", "overlay:copy", "pages:copy", "overlay:effects", "pages:opened", "signing:opened", "signing:closed"]);
+  merged.onEditorClosed.forEach((hook) => hook());
+  assert.deepEqual(calls, ["overlay:image", "signing:image", "overlay:copy", "pages:copy", "overlay:effects", "overlay:settle", "signing:settle", "pages:opened", "signing:opened", "signing:closed", "signing:left"]);
   assert.equal(merged.commands.delete.length, 1);
   assert.equal(merged.toolActivators.signature.length, 1);
 });

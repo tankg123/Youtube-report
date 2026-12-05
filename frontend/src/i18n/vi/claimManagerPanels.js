@@ -3,6 +3,10 @@
 // Keep {placeholders} identical to the key. Identity entries ("ISRC": "ISRC") are fine.
 export default {
   "Third-party uploads": "Claim do bên khác tải lên",
+  "No third-party": "No third-party",
+  "Ownership lookup incomplete": "Chưa tra cứu đầy đủ quyền sở hữu",
+  "No email available": "Chưa có email liên hệ",
+  "View upload details": "Xem chi tiết bản tải lên",
   "Checking third-party uploads…": "Đang kiểm tra claim do bên khác tải lên…",
   "No third-party upload claims found.": "Không tìm thấy claim do bên khác tải lên.",
   "Ownership contact": "Liên hệ về quyền sở hữu",

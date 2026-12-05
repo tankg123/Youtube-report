@@ -11,12 +11,16 @@
 // What must never be in a store lives in module variables: the signing identity (identity.js) and the picture
 // of the stamp (certSignFlow.js).
 //
-// Two small lists are kept on this device in localStorage (storage.js): the saved signature pictures and the
-// certificates the user trusts. The trust list is handed to inspectSignatures() as trustedCertificates, so
-// that a chain that leads to one of them reads "Valid".
+// Two small lists are kept on this device in localStorage (storage.js), per account of the application: the
+// saved signature pictures and the certificates the user trusts. The trust list is handed to
+// inspectSignatures() as trustedCertificates, so that a chain that leads to one of them reads "Valid".
+// The account is the signed-in user (signingHooks.js useSigningAccount: components read it from useAuth() and
+// keep the one below in step for the code that runs outside React: the inspection, the signing job). Until it
+// is known, and when nobody is signed in, the lists are kept for the page only, and only until the account
+// changes or the editor is left (session.js).
 import { isPdfEditorError } from "../engine/errors.js";
 import { sourcesInUse } from "../model/selectors.js";
-import { createSignatureShelf, createTrustList } from "./storage.js";
+import { browserStorage, createSignatureShelf, createTrustList, dropDeviceWideKeys } from "./storage.js";
 
 export const FEATURE_ID = "signing";
 export const PANEL_ID = "signatures";
@@ -32,14 +36,59 @@ const EMPTY_BAG = Object.freeze({ reports: Object.freeze({}), flow: null, flash:
 export const readBag = (ui) => ui.getFeatureState(FEATURE_ID) || EMPTY_BAG;
 export const patchBag = (ui, patch) => ui.setFeatureState(FEATURE_ID, (previous) => ({ ...(previous || EMPTY_BAG), ...patch }));
 
-// --- the two lists of this device ------------------------------------------------------------------------------
+// --- the two lists of this device, per account ------------------------------------------------------------------
 
-let signatureShelf = null;
-let trustList = null;
-/** The saved signature pictures (created on first use: nothing touches localStorage at import time). */
-export const getSignatureShelf = () => (signatureShelf ||= createSignatureShelf());
-/** The certificates the user trusts on this device. */
-export const getTrustList = () => (trustList ||= createTrustList());
+let currentAccount = null; // accountOf(user) of the signed-in user, or null
+let deviceWideDropped = false;
+const shelves = new Map(); // account ("" = nobody) -> saved signature pictures
+const trustLists = new Map(); // account ("" = nobody) -> trusted certificates
+
+/** The first use of the lists deletes the device-wide lists of the first version (storage.js). */
+function dropDeviceWideOnce() {
+  if (deviceWideDropped) return;
+  deviceWideDropped = true;
+  dropDeviceWideKeys(browserStorage());
+}
+
+const listOf = (cache, account, create) => {
+  dropDeviceWideOnce();
+  const key = typeof account === "string" ? account : "";
+  if (!cache.has(key)) cache.set(key, create(browserStorage(), key || null));
+  return cache.get(key);
+};
+
+/** The saved signature pictures of an account (created on first use: nothing touches localStorage at import time). */
+export const signatureShelfOf = (account) => listOf(shelves, account, (storage, who) => createSignatureShelf(storage, { account: who }));
+/** The certificates an account trusts on this device. */
+export const trustListOf = (account) => listOf(trustLists, account, (storage, who) => createTrustList(storage, { account: who }));
+/** The lists of the signed-in user, for code outside React. */
+export const getSignatureShelf = () => signatureShelfOf(currentAccount);
+export const getTrustList = () => trustListOf(currentAccount);
+export const getSigningAccount = () => currentAccount;
+
+/**
+ * The signed-in user changed (or became known): the code outside React uses that account's lists from now on.
+ * @param {string | null} account   accountOf(user)
+ * @returns {boolean} true when it changed (the signatures are then checked again against the new trust list)
+ */
+export function setSigningAccount(account) {
+  dropDeviceWideOnce();
+  const next = typeof account === "string" && account ? account : null;
+  if (next === currentAccount) return false;
+  currentAccount = next;
+  // a signed-out period ends (or begins): what was kept for the page only belonged to the one before
+  dropPageOnlyLists();
+  return true;
+}
+
+/**
+ * The lists kept for the page only while nobody is signed in belong to that one signed-out period of that one
+ * visit: the next period, or the next visit, starts with empty ones (signing/session.js, NOTES M1).
+ */
+export function dropPageOnlyLists() {
+  shelves.delete("");
+  trustLists.delete("");
+}
 
 // --- inspection of signed sources -------------------------------------------------------------------------------
 

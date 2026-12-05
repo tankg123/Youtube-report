@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ArrowUpDown, Check, Copy, FileInput, FileOutput, FilePlus2, ImagePlus, RotateCcw, RotateCw, SquareCheck, Trash2 } from "lucide-react";
+import { ArrowUpDown, Check, Copy, FileInput, FileOutput, FilePlus2, Grid2x2, Grid3x3, ImagePlus, RotateCcw, RotateCw, Square, SquareCheck, Trash2 } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { BarButton, BarSeparator } from "../ui/controls.jsx";
 import { useDocument, useEditor, useFeatureState, useUi } from "../ui/editorHooks.js";
@@ -29,6 +29,8 @@ import "../styles/pages.css";
 // insert-blank, insert-pdf, insert-image, done; pdfx-organiser-size-s / -m / -l; pdfx-organiser-count.
 
 const TILE_WIDTHS = Object.freeze({ s: 104, m: 152, l: 220 });
+// the size switch shows density icons (more, smaller tiles for "small"): letters would be English initials
+const SIZE_ICONS = Object.freeze({ s: Grid3x3, m: Grid2x2, l: Square });
 const SIZE_KEYS = ["ArrowLeft", "ArrowRight", "Home", "End"];
 
 export default function PageOrganizer({ onClose }) {
@@ -107,7 +109,6 @@ export default function PageOrganizer({ onClose }) {
   };
 
   const sizeNames = { s: t("Small thumbnails"), m: t("Medium thumbnails"), l: t("Large thumbnails") };
-  const sizeLetters = { s: "S", m: "M", l: "L" };
   const needsSelection = none ? t("Select one or more pages first.") : undefined;
   const action = (operation) => () => {
     if (!none) run(editor, operation(selected));
@@ -168,24 +169,27 @@ export default function PageOrganizer({ onClose }) {
         </span>
         <span className="pdfx-organiser-spacer" />
         <span className="pdfx-organiser-sizes" role="radiogroup" aria-label={t("Thumbnail size")} onKeyDown={onSizeKeyDown}>
-          {THUMB_SIZES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={size === value ? "true" : "false"}
-              aria-label={sizeNames[value]}
-              tabIndex={size === value ? 0 : -1}
-              className="pdfx-btn"
-              data-size={value}
-              data-tip={sizeNames[value]}
-              data-tip-align="end"
-              data-testid={`pdfx-organiser-size-${value}`}
-              onClick={() => setThumbSize(ui, value)}
-            >
-              {sizeLetters[value]}
-            </button>
-          ))}
+          {THUMB_SIZES.map((value) => {
+            const SizeIcon = SIZE_ICONS[value];
+            return (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={size === value ? "true" : "false"}
+                aria-label={sizeNames[value]}
+                tabIndex={size === value ? 0 : -1}
+                className="pdfx-btn"
+                data-size={value}
+                data-tip={sizeNames[value]}
+                data-tip-align="end"
+                data-testid={`pdfx-organiser-size-${value}`}
+                onClick={() => setThumbSize(ui, value)}
+              >
+                <SizeIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            );
+          })}
         </span>
         <BarButton label={t("Done")} text={t("Done")} primary tipAlign="end" hint={t("Back to the pages (Esc)")} testId="pdfx-action-organiser-done" onClick={() => onClose()} />
       </div>

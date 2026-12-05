@@ -37,6 +37,8 @@ app.use(
   })
 );
 
+// (the lookup of a certificate of signing carries a file's hash in its query: logged without it)
+morgan.token("url", require("./services/pdfSignService").requestLogUrl);
 app.use(morgan("dev"));
 app.use("/api/public", ownershipPublicRoutes);
 
@@ -70,6 +72,8 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/public", publicRoutes);
+app.use("/api/public", require("./routes/pdfSignPublicRoutes"));
+app.use("/api/pdf-sign", require("./routes/pdfSignRoutes"));
 app.use("/api/auth", authRoutes);
 app.use("/api/channels", channelRoutes);
 app.use("/api/videos", videoRoutes);

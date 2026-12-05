@@ -30,8 +30,36 @@ const finite = (value) => typeof value === "number" && Number.isFinite(value);
 
 // --- lookups ---
 
-export const pageIndexOf = (state, pageId) => state.pages.findIndex((page) => page.id === pageId);
-export const pageById = (state, pageId) => state.pages.find((page) => page.id === pageId) || null;
+// The position of every page by its id, made once per page list. The store's page list is frozen and replaced on
+// every change (store.js), so an index of it stays true for as long as the list exists. Every page overlay asks for
+// its page whenever it renders: a walk through the list each time made re-rendering the overlays of a 3000-page
+// document read 4.5 million pages (review of E-sign round 2: 1.4 s for a drawer or step change, 11 to 16 s at 10000
+// pages). A list that is not frozen (a caller's own) may still change, and is walked every time as before.
+const pagePositions = new WeakMap();
+function positionsOf(pages) {
+  if (!Array.isArray(pages) || !Object.isFrozen(pages)) return null;
+  let positions = pagePositions.get(pages);
+  if (!positions) {
+    positions = new Map();
+    pages.forEach((page, position) => {
+      const id = page?.id;
+      if (!positions.has(id)) positions.set(id, position); // the first of two pages with one id, as find() gives it
+    });
+    pagePositions.set(pages, positions);
+  }
+  return positions;
+}
+
+export const pageIndexOf = (state, pageId) => {
+  const positions = positionsOf(state.pages);
+  if (!positions) return state.pages.findIndex((page) => page.id === pageId);
+  const position = positions.get(pageId);
+  return position === undefined ? -1 : position;
+};
+export const pageById = (state, pageId) => {
+  const position = pageIndexOf(state, pageId);
+  return position === -1 ? null : state.pages[position] || null;
+};
 export const objectById = (state, objectId) => state.objects[objectId] || null;
 
 /** The page an object is on (null for an unknown id). */
@@ -147,7 +175,8 @@ export function sourcesInUse(state) {
 /**
  * The id of the source when the document is exactly that file, untouched: every page of ONE source, all of
  * them, in the original order, no rotation added, no object and no mark. null otherwise.
- * Only then may a certificate signature be appended to the ORIGINAL bytes (existing signatures stay valid).
+ * Only then may a certificate signature be appended to the ORIGINAL bytes (the existing signatures are not
+ * changed: they stay in the file as they are).
  */
 export function pristineSourceId(state) {
   const first = state.pages[0];

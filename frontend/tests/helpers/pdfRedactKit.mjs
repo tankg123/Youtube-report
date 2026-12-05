@@ -348,3 +348,58 @@ export async function pageGeometries(bytes) {
     await closePdf(doc);
   }
 }
+
+/** A Proxy that answers `replace[key]` where it has one and the real object (methods bound to it) elsewhere. */
+function standIn(real, replace) {
+  return new Proxy(real, {
+    get(target, key) {
+      if (Object.prototype.hasOwnProperty.call(replace, key)) return replace[key];
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+}
+
+/**
+ * A pdf.js page whose fonts resolve LATE, as Firefox resolves a font whose FontFace is still loading when
+ * getOperatorList() has already resolved (review 2, browsers#1): page.commonObjs says "not resolved yet" for
+ * every object until `delay` ms after it was first asked for (never, with delay Infinity), and then hands
+ * everything on to the real one. A synchronous get() throws meanwhile, as pdf.js does. Rendering is not
+ * affected (page.render() uses the real objects and waits for them itself).
+ */
+export function lateFontsPage(page, { delay = 25 } = {}) {
+  const real = page.commonObjs;
+  let open = false;
+  let timer = null;
+  const waiting = [];
+  const start = () => {
+    if (open || timer || delay === Infinity) return;
+    timer = setTimeout(() => {
+      open = true;
+      for (const run of waiting.splice(0)) run();
+    }, delay);
+  };
+  const commonObjs = {
+    has(id) {
+      start();
+      return open && real.has(id);
+    },
+    get(id, callback = null, errorCallback = null) {
+      start();
+      if (typeof callback === "function") {
+        const deliver = () => real.get(id, callback, errorCallback);
+        if (open) deliver();
+        else waiting.push(deliver);
+        return null;
+      }
+      if (!open) throw new Error(`Requesting object that isn't resolved yet ${id}.`);
+      return real.get(id);
+    }
+  };
+  return standIn(page, { commonObjs });
+}
+
+/** A pdf.js document whose pages come from lateFontsPage() (closePdf() and the rest work as for the real one). */
+export function lateFontsDocument(doc, options) {
+  return standIn(doc, { getPage: async (pageNumber) => lateFontsPage(await doc.getPage(pageNumber), options) });
+}

@@ -4,20 +4,26 @@ import { useI18n } from "../../../context/I18nContext";
 import { isPdfEditorError } from "../engine/errors.js";
 import { Chip } from "../ui/controls.jsx";
 import { useEditor } from "../ui/editorHooks.js";
-import { forgetAppearance } from "./certSignFlow.js";
-import { forgetIdentity, getBackup, markBackupDownloaded, setIdentity } from "./identity.js";
+import { forgetAppearance, holdInput } from "./certSignFlow.js";
+import { BLOCK_WARNINGS, forgetIdentity, getBackup, identityGeneration, markBackupDownloaded, setIdentity } from "./identity.js";
 import { fileStem, saveFile } from "./saveFile.js";
 import { useIdentity } from "./signingHooks.js";
+import { readableName } from "./verdict.js";
 
 // Step 1 of "Sign with certificate" (UX specification 7.11): the signing identity.
 //   * open a certificate file (.p12 / .pfx) with its password, or
 //   * create a self-signed certificate in the page (its .p12 is offered for download at once)
 // and, once there is an identity, the certificate card: issued to, issued by, validity, key, badges and what
-// the engine noted about the certificate. The identity stays in memory for the tab (identity.js) until
-// "Forget this certificate".
+// the engine noted about the certificate. A certificate that cannot sign says why on its card and Next stays
+// disabled (expired, not yet valid, a key the signing engine refuses, not issued for signing: identity.js
+// blockOf). The identity stays in memory (identity.js) until "Forget this certificate", until the editor is
+// left or until the signed-in account changes (session.js). Once a certificate was opened or created the
+// keyboard is put on its card (the form that had it is gone), which a screen reader announces by the
+// certificate's name.
 //
 // Passwords live in the state of this component only while they are typed: they are handed to the engine once
-// and the fields are emptied right after, whatever the outcome. Nothing of them is stored or logged.
+// and the fields are emptied right after, whatever the outcome. Nothing of them is stored or logged. Whether a
+// form holds typed input (not what) is told to the flow, so that Escape asks before it discards it.
 //
 // Test hooks: pdfx-sign-step-1; pdfx-cert-source-file / -create (radio), pdfx-cert-file-input,
 // pdfx-cert-file-name, pdfx-cert-password (+ -reveal), pdfx-action-cert-open, pdfx-cert-error (data-code),
@@ -90,6 +96,12 @@ function OpenForm({ onOpened }) {
 
   // leaving the step stops a key derivation that is still running
   useEffect(() => () => abortRef.current?.abort(), []);
+  // a chosen file or a typed password: Escape asks before it is discarded
+  const held = Boolean(file) || password.length > 0;
+  useEffect(() => {
+    holdInput(editor, "open", held);
+    return () => holdInput(editor, "open", false);
+  }, [editor, held]);
 
   // a wrong password: the keyboard goes back to the (emptied) password field once it can be typed in again
   const retry = !busy && (failure?.code === "CERT_WRONG_PASSWORD" || failure?.code === "CERT_DECRYPT_FAILED");
@@ -105,6 +117,8 @@ function OpenForm({ onOpened }) {
       return;
     }
     const secret = password;
+    // (a certificate opened for an account whose session ends meanwhile is not kept: identity.js)
+    const generation = identityGeneration();
     setBusy(true);
     setFailure(null);
     const controller = new AbortController();
@@ -114,7 +128,7 @@ function OpenForm({ onOpened }) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const identity = await signing.loadPkcs12(bytes, secret, { signal: controller.signal });
       if (controller.signal.aborted) return;
-      onOpened(identity, file.name);
+      onOpened(identity, file.name, generation);
     } catch (error) {
       if (controller.signal.aborted || editor.messages.isSilent(error)) return;
       const code = isPdfEditorError(error) ? error.code : "CERT_CORRUPT";
@@ -193,6 +207,13 @@ function CreateForm({ onCreated }) {
   const errorId = useId();
   const live = useRef(true);
 
+  // a filled form: Escape asks before it is discarded (the preset country, validity and key type are not input)
+  const held = Boolean(form.commonName || form.organization || form.email || password || repeat);
+  useEffect(() => {
+    holdInput(editor, "create", held);
+    return () => holdInput(editor, "create", false);
+  }, [editor, held]);
+
   useEffect(() => {
     live.current = true;
     // the key types the engine can generate
@@ -240,6 +261,7 @@ function CreateForm({ onCreated }) {
       return;
     }
     const secret = password;
+    const generation = identityGeneration();
     setBusy(true);
     setFailure(null);
     try {
@@ -249,7 +271,7 @@ function CreateForm({ onCreated }) {
       if (form.email.trim()) options.email = form.email.trim();
       if (form.country) options.country = form.country;
       const identity = await signing.createSelfSigned(options);
-      if (live.current) onCreated(identity, `${fileStem(name)}.p12`);
+      if (live.current) onCreated(identity, `${fileStem(name)}.p12`, generation);
     } catch (error) {
       if (live.current) setFailure({ field: isPdfEditorError(error) ? String(error.params?.field || "") : "", text: editor.messages.describeError(error) });
     } finally {
@@ -272,7 +294,7 @@ function CreateForm({ onCreated }) {
       </label>
       <input id={organisationId} className="pdfx-input" maxLength={64} value={form.organization} disabled={busy} data-testid="pdfx-cert-organisation" onChange={(event) => set("organization", event.target.value)} />
       <label className="pdfx-sign-label" htmlFor={emailId}>
-        {t("E-mail")}
+        {t("Email")}
       </label>
       <input id={emailId} className="pdfx-input" type="email" autoComplete="off" aria-invalid={invalid("email")} aria-describedby={errorId} value={form.email} disabled={busy} data-testid="pdfx-cert-email" onChange={(event) => set("email", event.target.value)} />
       <div className="pdfx-sign-columns">
@@ -334,15 +356,22 @@ function CreateForm({ onCreated }) {
   );
 }
 
-/** The certificate of the identity in memory. `compact`: the short form of the summary in step 4. */
-export function CertificateCard({ identity, compact = false }) {
-  const { t, formatDate } = useI18n();
+/**
+ * The certificate of the identity in memory. `compact`: the short form of the summary in step 4. `cardRef`:
+ * the card can take the keyboard (step 1 puts it there once a certificate was opened or created); it is then a
+ * group named by the certificate's name.
+ */
+export function CertificateCard({ identity, compact = false, cardRef = null }) {
+  const { t, formatDate, regionName } = useI18n();
   const editor = useEditor();
+  const nameId = useId();
   const { facts } = identity;
   const subject = facts.subject || {};
   const issuer = facts.issuer || {};
-  // the validity is said by the badge and the sentence under the facts: not a second time as a warning
-  const warnings = [...new Map(identity.warnings.filter((warning) => warning.code !== "CERT_EXPIRED" && warning.code !== "CERT_NOT_YET_VALID").map((warning) => [warning.code, warning])).values()];
+  // the validity is said by the badge and the sentence under the facts, the reason of a block by its sentence:
+  // not a second time as a warning
+  const said = new Set(["CERT_EXPIRED", "CERT_NOT_YET_VALID", ...(BLOCK_WARNINGS[identity.block] || [])]);
+  const warnings = [...new Map(identity.warnings.filter((warning) => !said.has(warning.code)).map((warning) => [warning.code, warning])).values()];
   const backup = compact ? null : getBackup();
   const download = () => {
     if (!backup) return;
@@ -350,9 +379,22 @@ export function CertificateCard({ identity, compact = false }) {
     markBackupDownloaded();
   };
   return (
-    <div className="pdfx-sign-card" data-testid="pdfx-cert-card" data-self-signed={facts.selfSigned ? "true" : "false"} data-validity={facts.validity || ""} data-block={identity.block || ""} data-backup={identity.backup}>
+    <div
+      ref={cardRef}
+      className="pdfx-sign-card"
+      role={cardRef ? "group" : undefined}
+      aria-labelledby={cardRef ? nameId : undefined}
+      tabIndex={cardRef ? -1 : undefined}
+      data-testid="pdfx-cert-card"
+      data-self-signed={facts.selfSigned ? "true" : "false"}
+      data-validity={facts.validity || ""}
+      data-block={identity.block || ""}
+      data-backup={identity.backup}
+    >
       <div className="pdfx-sign-card-head">
-        <strong className="pdfx-sign-card-name">{subject.commonName || facts.displayName || t("Unnamed certificate")}</strong>
+        <strong id={nameId} className="pdfx-sign-card-name">
+          {subject.commonName || facts.displayName || t("Unnamed certificate")}
+        </strong>
         <span className="pdfx-sign-badges">
           {facts.selfSigned ? <Chip tone="warning">{t("Self-signed")}</Chip> : null}
           {facts.validity === "expired" ? <Chip tone="danger">{t("Expired")}</Chip> : null}
@@ -362,11 +404,11 @@ export function CertificateCard({ identity, compact = false }) {
       <dl className="pdfx-sign-facts">
         <div>
           <dt>{t("Issued to")}</dt>
-          <dd>{[subject.commonName || facts.displayName, subject.organization].filter(Boolean).join(", ") || "-"}</dd>
+          <dd>{readableName(subject, regionName, facts.displayName) || "-"}</dd>
         </div>
         <div>
           <dt>{t("Issued by")}</dt>
-          <dd>{facts.selfSigned ? t("The holder itself (self-signed)") : [issuer.commonName || facts.issuerDisplayName, issuer.organization].filter(Boolean).join(", ") || "-"}</dd>
+          <dd>{facts.selfSigned ? t("The holder itself (self-signed)") : readableName(issuer, regionName, facts.issuerDisplayName) || "-"}</dd>
         </div>
         <div>
           <dt>{t("Validity")}</dt>
@@ -389,6 +431,16 @@ export function CertificateCard({ identity, compact = false }) {
           {t("This certificate is not valid before {date} and cannot be used to sign yet.", { date: formatDate(facts.notBefore) })}
         </p>
       ) : null}
+      {identity.block === "weakKey" ? (
+        <p className="pdfx-sign-error" role="alert" data-testid="pdfx-cert-blocked">
+          {editor.messages.describeCode("SIGN_WEAK_KEY", { bits: facts.publicKey?.bits ?? identity.warnings.find((warning) => warning.code === "CERT_WEAK_KEY")?.params?.bits ?? "" })}
+        </p>
+      ) : null}
+      {identity.block === "notForSigning" ? (
+        <p className="pdfx-sign-error" role="alert" data-testid="pdfx-cert-blocked">
+          {t("This certificate was not issued for signing documents. Use a certificate that was issued for signing.")}
+        </p>
+      ) : null}
       {compact
         ? null
         : warnings.map((warning) => (
@@ -402,7 +454,7 @@ export function CertificateCard({ identity, compact = false }) {
           <p>
             {identity.backup === "downloaded"
               ? t("The certificate file was downloaded. Keep it and its password in a safe place: you need both to sign with this certificate again.")
-              : t("Download the certificate file now. It is not stored and is lost when you close this page.")}
+              : t("Download the certificate file now. It is not stored and is lost when you leave the editor or your session ends.")}
           </p>
           <button type="button" className={identity.backup === "downloaded" ? "pdfx-btn pdfx-btn-text pdfx-btn-outline" : "pdfx-btn pdfx-btn-text pdfx-btn-primary"} data-testid="pdfx-action-cert-download" onClick={download}>
             <Download size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -419,13 +471,24 @@ export default function CertificateStep() {
   const identity = useIdentity();
   const [source, setSource] = useState("file");
   const groupName = useId();
+  const cardRef = useRef(null);
+  // the form that had the keyboard is gone once the certificate is open: the keyboard goes to its card
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!identity || !opened.current) return;
+    opened.current = false;
+    cardRef.current?.focus({ preventScroll: false });
+  }, [identity]);
+  const take = (next, details) => {
+    opened.current = Boolean(setIdentity(next, details));
+  };
 
   if (identity) {
     return (
       <div className="pdfx-sign-step" data-testid="pdfx-sign-step-1">
-        <CertificateCard identity={identity} />
+        <CertificateCard identity={identity} cardRef={cardRef} />
         {identity.facts.selfSigned ? <p className="pdfx-sign-hint">{t("A self-signed certificate shows that the file was not changed after signing. Other programs will show the signer as not verified.")}</p> : null}
-        <p className="pdfx-sign-hint">{t("This certificate stays in memory for this tab only, so that you can sign several documents in a row.")}</p>
+        <p className="pdfx-sign-hint">{t("This certificate stays open so that you can sign several documents in a row, until you forget it, leave the editor or your session ends.")}</p>
         <div className="pdfx-sign-actions pdfx-sign-actions-start">
           <button
             type="button"
@@ -452,12 +515,12 @@ export default function CertificateStep() {
           <input type="radio" name={groupName} checked={source === "file"} data-testid="pdfx-cert-source-file" onChange={() => setSource("file")} />
           <span>{t("Use a certificate file (.p12 / .pfx)")}</span>
         </label>
-        {source === "file" ? <OpenForm onOpened={(opened, fileName) => setIdentity(opened, { origin: "file", fileName })} /> : null}
+        {source === "file" ? <OpenForm onOpened={(loaded, fileName, generation) => take(loaded, { origin: "file", fileName, generation })} /> : null}
         <label className="pdfx-sign-source" data-checked={source === "create" ? "true" : "false"}>
           <input type="radio" name={groupName} checked={source === "create"} data-testid="pdfx-cert-source-create" onChange={() => setSource("create")} />
           <span>{t("Use a new self-signed certificate")}</span>
         </label>
-        {source === "create" ? <CreateForm onCreated={(created, fileName) => setIdentity(created, { origin: "created", fileName })} /> : null}
+        {source === "create" ? <CreateForm onCreated={(created, fileName, generation) => take(created, { origin: "created", fileName, generation })} /> : null}
       </div>
     </div>
   );

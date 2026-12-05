@@ -1,5 +1,5 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
-import { ImagePlus, Info, Keyboard, PenLine, Signature, Upload, X } from "lucide-react";
+import { ImagePlus, Info, Keyboard, PenLine, Signature, X } from "lucide-react";
 import { useI18n } from "../../../context/I18nContext";
 import { SIGNATURE_FONTS } from "../model/schema.js";
 import { fontsThatCover, normalizeText, renderTypedSignature } from "../text/index.js";
@@ -8,8 +8,8 @@ import { useEditor } from "../ui/editorHooks.js";
 import { BACKGROUND_THRESHOLD } from "./imageOps.js";
 import { INK_COLORS, canvasFromFile, pictureForStorage, pictureFromPng, pictureFromSaved, pictureFromUpload } from "./signatureImages.js";
 import SignaturePad from "./SignaturePad.jsx";
-import { useSavedSignatures } from "./signingHooks.js";
-import { getSignatureShelf } from "./state.js";
+import { useSavedSignatures, useSigningAccount } from "./signingHooks.js";
+import { signatureShelfOf } from "./state.js";
 import { MAX_SAVED_SIGNATURES } from "./storage.js";
 import "../styles/signing.css";
 
@@ -18,10 +18,13 @@ import "../styles/signing.css";
 //   Type it   a name in one of the four bundled script faces, shown as live previews (text/raster.js
 //             renderTypedSignature); only the faces that can write the whole name are offered
 //             (fontsThatCover), so a Vietnamese name keeps all its marks
-//   Upload    a picture (a photo of a signature on paper): "Remove the white background" with a threshold
+//   Picture   a picture from this device (a photo of a signature on paper; nothing is uploaded anywhere):
+//             "Remove the white background" with a threshold
 //             slider, trimmed to what is left, previewed on a checkerboard
-// plus the saved signatures of this device (at most 10, in this browser only; a click uses one, each can be
-// removed) and the explanation that a picture proves nothing about who signed.
+// plus the saved signatures of the signed-in account on this device (at most 10, in this browser only; a click
+// uses one, each can be removed; "Save signature on this device" is off until the user ticks it; without a
+// signed-in user a saved picture lasts for the page only) and the explanation that a picture proves nothing
+// about who signed.
 //
 // Props: purpose "place" (the picture is placed on a page) | "pick" (it becomes the picture of a certificate
 // stamp); onClose({ picture }) with picture = { png, width, height, dataUrl }, or onClose() when cancelled.
@@ -36,11 +39,17 @@ const TABS = ["draw", "type", "upload"];
 const PREVIEW_HEIGHT = 96;
 const TYPED_HEIGHT = 220;
 
-/** "Type it": a name and the script faces that can write it. */
-function TypeTab({ ref }) {
+/**
+ * "Type it": a name and the script faces that can write it. Shared with the drawer of "E-sign"
+ * (esign/EsignSignatureStep.jsx), which opens it with the signer's name (`initialName`): the name is followed
+ * until the user types in the field, and the first face that can write it is chosen, so a signature made from
+ * the name is ready without a stroke.
+ */
+export function TypeTab({ ref, initialName = "" }) {
   const { t } = useI18n();
   const editor = useEditor();
-  const [name, setName] = useState("");
+  const [typed, setName] = useState(null); // what the user typed; null = initialName
+  const name = typed ?? initialName;
   const [ink, setInk] = useState("black");
   const [manifest, setManifest] = useState(editor.fonts.manifest);
   const [chosen, setChosen] = useState(null);
@@ -142,8 +151,11 @@ function TypeTab({ ref }) {
   );
 }
 
-/** "Upload": a picture, with or without its white background. */
-function UploadTab({ ref }) {
+/**
+ * "Image": a picture from this device, with or without its white background. Shared with the drawer of "E-sign",
+ * which passes onChange(held): whether an image was chosen (E-sign asks before it discards one).
+ */
+export function UploadTab({ ref, onChange }) {
   const { t } = useI18n();
   const [source, setSource] = useState(null); // { canvas, name }
   const [removeBackground, setRemoveBackground] = useState(true);
@@ -152,6 +164,13 @@ function UploadTab({ ref }) {
   const [state, setState] = useState("empty"); // empty | working | ready | nothing | unreadable
   const inputRef = useRef(null);
   const thresholdId = useId();
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+  useEffect(() => {
+    onChangeRef.current?.(Boolean(source));
+  }, [source]);
 
   useEffect(() => {
     if (!source) return undefined;
@@ -193,7 +212,7 @@ function UploadTab({ ref }) {
       <div className="pdfx-sign-row pdfx-sign-row-wrap">
         <button type="button" className="pdfx-btn pdfx-btn-text pdfx-btn-outline" data-testid="pdfx-action-sig-upload" onClick={() => inputRef.current?.click()}>
           <ImagePlus size={16} strokeWidth={1.75} aria-hidden="true" />
-          <span className="pdfx-btn-label">{source ? t("Choose another picture") : t("Choose a picture")}</span>
+          <span className="pdfx-btn-label">{source ? t("Choose another image") : t("Choose an image")}</span>
         </button>
         <span className="pdfx-sign-file">{source ? source.name : t("A photo or a scan of your signature on white paper works best.")}</span>
         <input
@@ -232,18 +251,18 @@ function UploadTab({ ref }) {
         </label>
       </div>
       <div className="pdfx-sig-checker" data-ready={state === "ready" ? "true" : "false"} data-state={state} data-testid="pdfx-sig-upload-preview">
-        {state === "ready" && picture ? <img src={picture.dataUrl} alt={t("The picture as it will be placed")} /> : null}
-        {state === "empty" ? <span>{t("No picture yet")}</span> : null}
-        {state === "working" ? <span>{t("Reading the picture…")}</span> : null}
+        {state === "ready" && picture ? <img src={picture.dataUrl} alt={t("The image as it will be placed")} /> : null}
+        {state === "empty" ? <span>{t("No image yet")}</span> : null}
+        {state === "working" ? <span>{t("Reading the image…")}</span> : null}
       </div>
       {state === "nothing" ? (
         <p className="pdfx-sig-error" role="alert">
-          {t("Nothing is left of the picture with this setting. Move the slider to the left, or keep the background.")}
+          {t("Nothing is left of the image with this setting. Move the slider to the left, or keep the background.")}
         </p>
       ) : null}
       {state === "unreadable" ? (
         <p className="pdfx-sig-error" role="alert">
-          {t("This picture could not be read. Use a PNG or JPEG file.")}
+          {t("This image could not be read. Use a PNG or JPEG file.")}
         </p>
       ) : null}
     </>
@@ -252,16 +271,18 @@ function UploadTab({ ref }) {
 
 export default function SignatureDialog({ purpose = "place", onClose }) {
   const { t } = useI18n();
+  const account = useSigningAccount();
   const saved = useSavedSignatures();
   const [tab, setTab] = useState("draw");
-  const [save, setSave] = useState(true);
+  // never on by default: one staff member's handwriting must not be left on a shared computer by accident
+  const [save, setSave] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const source = useRef(null);
   const tabsId = useId();
   const full = saved.length >= MAX_SAVED_SIGNATURES;
-  const labels = { draw: t("Draw"), type: t("Type it"), upload: t("Upload") };
-  const icons = { draw: PenLine, type: Keyboard, upload: Upload };
+  const labels = { draw: t("Draw"), type: t("Type it"), upload: t("Image") };
+  const icons = { draw: PenLine, type: Keyboard, upload: ImagePlus };
   const cancel = () => onClose(undefined);
 
   const add = async () => {
@@ -271,17 +292,17 @@ export default function SignatureDialog({ purpose = "place", onClose }) {
     try {
       const picture = await source.current?.getPicture();
       if (!picture) {
-        setProblem(tab === "draw" ? t("Draw your signature first.") : tab === "type" ? t("Type your name first.") : t("Choose a picture first."));
+        setProblem(tab === "draw" ? t("Draw your signature first.") : tab === "type" ? t("Type your name first.") : t("Choose an image first."));
         return;
       }
       if (save && !full) {
         // a failure to save never stops the signature from being used
         const small = await pictureForStorage(picture).catch(() => null);
-        if (small) getSignatureShelf().add({ dataUrl: small.dataUrl, width: small.width, height: small.height, kind: tab });
+        if (small) signatureShelfOf(account).add({ dataUrl: small.dataUrl, width: small.width, height: small.height, kind: tab });
       }
       onClose({ picture });
     } catch {
-      setProblem(t("The signature picture could not be created. Try again."));
+      setProblem(t("The signature image could not be created. Try again."));
     } finally {
       setBusy(false);
     }
@@ -301,7 +322,7 @@ export default function SignatureDialog({ purpose = "place", onClose }) {
     <DialogFrame
       size="md"
       icon={Signature}
-      title={purpose === "pick" ? t("Signature picture for the stamp") : t("Add signature")}
+      title={purpose === "pick" ? t("Image for the signature appearance") : t("Add signature")}
       onClose={cancel}
       footer={
         <>
@@ -334,7 +355,7 @@ export default function SignatureDialog({ purpose = "place", onClose }) {
                   >
                     <img src={entry.dataUrl} alt="" />
                   </button>
-                  <button type="button" className="pdfx-sig-saved-remove" aria-label={t("Remove saved signature {number}", { number: index + 1 })} data-id={entry.id} data-testid="pdfx-action-sig-remove-saved" onClick={() => getSignatureShelf().remove(entry.id)}>
+                  <button type="button" className="pdfx-sig-saved-remove" aria-label={t("Remove saved signature {number}", { number: index + 1 })} data-id={entry.id} data-testid="pdfx-action-sig-remove-saved" onClick={() => signatureShelfOf(account).remove(entry.id)}>
                     <X size={12} strokeWidth={2} aria-hidden="true" />
                   </button>
                 </li>
@@ -384,11 +405,13 @@ export default function SignatureDialog({ purpose = "place", onClose }) {
         <p className="pdfx-sign-hint">
           {full
             ? t("{count} signatures are saved, which is the most this device keeps. Remove one to save another.", { count: MAX_SAVED_SIGNATURES })
-            : t("Saved signatures are stored only in this browser on this device. On a shared computer, leave this off.")}
+            : account
+              ? t("Saved signatures are stored only in this browser on this device. On a shared computer, leave this off.")
+              : t("Your session has ended, so a saved signature is kept only until you leave the editor or sign in again.")}
         </p>
         <p className="pdfx-sig-note">
           <Info size={15} strokeWidth={2} aria-hidden="true" />
-          <span>{t("This places a picture of your signature. A picture does not prove who signed. For a signature that can be verified, use Sign with certificate.")}</span>
+          <span>{t("This places an image of your signature. An image does not prove who signed. For a signature that can be verified, use E-sign or Sign with certificate.")}</span>
         </p>
       </div>
     </DialogFrame>

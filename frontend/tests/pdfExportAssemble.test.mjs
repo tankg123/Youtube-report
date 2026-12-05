@@ -385,7 +385,7 @@ test("shared resources: the pictures and forms of a dropped page do not travel w
       idSeed: SEED
     });
     assert.deepEqual(result.report.sources.s.copy.resources.unresolved, [0]);
-    assert.deepEqual(result.report.warnings.filter((warning) => warning.code === "EXPORT_RESOURCES_NOT_PRUNED"), [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1 } }]);
+    assert.deepEqual(result.report.warnings.filter((warning) => warning.code === "EXPORT_RESOURCES_NOT_PRUNED"), [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1, pageIndexes: [0], certain: true } }]);
     assert.ok(Buffer.from(result.bytes).includes(opaque.signatures[0]), "its own picture is not lost");
   });
 });
@@ -444,7 +444,7 @@ test("one resource dictionary for everything (the FPDF layout): patterns, Type3 
     const opaque = await buildGlobalResourcesFixture({ opaquePattern: true });
     const result = await keep(opaque.bytes, [0, 2]);
     assert.deepEqual(result.report.sources.s.copy.resources.unresolved, [0], "page 1 paints with the pattern; page 3 is clean");
-    assert.deepEqual(result.report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1 } }]);
+    assert.deepEqual(result.report.warnings, [{ code: "EXPORT_RESOURCES_NOT_PRUNED", params: { source: "s", pages: 1, pageIndexes: [0], certain: true } }]);
     assert.ok(Buffer.from(result.bytes).includes(opaque.signatures[1]), "the warning is true: the picture of page 2 came along");
     const alone = await keep(opaque.bytes, [2]);
     assert.deepEqual([alone.report.warnings, Buffer.from(alone.bytes).includes(opaque.signatures[1])], [[], false]);

@@ -199,6 +199,13 @@ export async function getProduct(productId) {
   return response.data;
 }
 
+export async function getVideoBatchClaims(productId, assetId, signal) {
+  const { data } = await api.get(`/content-id/delivery/products/${encodeURIComponent(productId)}/claims`, {
+    params: { asset_id: assetId || undefined }, signal, timeout: 120000
+  });
+  return data;
+}
+
 export async function deleteProduct(productId) {
   const response = await api.delete(`${BASE}/products/${productId}`, { timeout: TIMEOUT_DEFAULT });
   return response.data;

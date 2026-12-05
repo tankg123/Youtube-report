@@ -17,18 +17,13 @@ const MAX_SIDE = 2400;
 const MEASURE_SIZE = 100;
 
 /**
- * @param {object} options
- * @param {object} options.fonts          the font registry (editor.fonts)
- * @param {number} options.width          size of the rectangle in points
- * @param {number} options.height
- * @param {"imageAndDetails" | "detailsOnly" | "imageOnly"} options.layout
- * @param {{ dataUrl: string, width: number, height: number } | null} [options.picture]
- * @param {Array<{ text: string }>} [options.lines]    detailLines(...) of appearanceLayout.js
- * @returns {Promise<{ png: Uint8Array, dataUrl: string, width: number, height: number, pixelWidth: number,
- *                     pixelHeight: number, empty: boolean, clipped: boolean }>}
- *          empty: nothing was painted (no picture and no line); clipped: not every line fits the rectangle
+ * The text face of a stamp, loaded, with what measuring and painting it needs (also used by the signature box
+ * of "E-sign", esign/esignBoxRender.js):
+ *   fontOf(size)          the CSS font of a canvas for that size in points
+ *   measure(text, size)   the width of `text` in points at `size` points
+ * @param {object} fonts   the font registry (editor.fonts)
  */
-export async function renderAppearance({ fonts, width, height, layout, picture = null, lines = [] }) {
+export async function stampText(fonts) {
   const record = await fonts.ensureFont(STAMP_FONT);
   const face = fonts.faceOf(STAMP_FONT) || { fontFamily: record.cssFamily, fontWeight: 400, fontStyle: "normal" };
   const fontOf = (size) => `${face.fontStyle} ${face.fontWeight} ${size}px "${face.fontFamily}"`;
@@ -40,14 +35,39 @@ export async function renderAppearance({ fonts, width, height, layout, picture =
     if (!widths.has(text)) widths.set(text, probe.measureText(text).width / MEASURE_SIZE);
     return widths.get(text) * size;
   };
+  return { fontOf, measure };
+}
 
-  const plan = layoutAppearance({ width, height, layout, image: picture ? { width: picture.width, height: picture.height } : null, lines, measure });
-  const scale = Math.max(1, Math.min(STAMP_PIXELS_PER_POINT, MAX_SIDE / Math.max(plan.width, plan.height)));
+/** The pixels of a canvas for a stamp of `width` x `height` points (STAMP_PIXELS_PER_POINT, less for very large ones). */
+export function stampCanvas(width, height) {
+  const scale = Math.max(1, Math.min(STAMP_PIXELS_PER_POINT, MAX_SIDE / Math.max(width, height)));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(plan.width * scale));
-  canvas.height = Math.max(1, Math.round(plan.height * scale));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
   const context = canvas.getContext("2d");
   context.scale(scale, scale);
+  return { canvas, context };
+}
+
+/**
+ * @param {object} options
+ * @param {object} options.fonts          the font registry (editor.fonts)
+ * @param {number} options.width          size of the rectangle in points
+ * @param {number} options.height
+ * @param {"imageAndDetails" | "detailsOnly" | "imageOnly"} options.layout
+ * @param {{ dataUrl: string, width: number, height: number } | null} [options.picture]
+ * @param {Array<{ text: string }>} [options.lines]    detailLines(...) of appearanceLayout.js
+ * @returns {Promise<{ png: Uint8Array, dataUrl: string, width: number, height: number, pixelWidth: number,
+ *                     pixelHeight: number, empty: boolean, clipped: boolean, fontSize: number | null, dropped: string[] }>}
+ *          empty: nothing was painted (no picture and no line); clipped: not every line fits the rectangle;
+ *          fontSize: the size of the text in points (null without text); dropped: the keys of the details that
+ *          are left out or cut off
+ */
+export async function renderAppearance({ fonts, width, height, layout, picture = null, lines = [] }) {
+  const { fontOf, measure } = await stampText(fonts);
+
+  const plan = layoutAppearance({ width, height, layout, image: picture ? { width: picture.width, height: picture.height } : null, lines, measure });
+  const { canvas, context } = stampCanvas(plan.width, plan.height);
 
   if (plan.image && picture) {
     const image = await loadImage(picture.dataUrl);
@@ -71,6 +91,8 @@ export async function renderAppearance({ fonts, width, height, layout, picture =
     pixelWidth: canvas.width,
     pixelHeight: canvas.height,
     empty: !plan.image && !plan.text,
-    clipped: Boolean(plan.text?.clipped)
+    clipped: Boolean(plan.text?.clipped),
+    fontSize: plan.text ? plan.text.size : null,
+    dropped: plan.text?.dropped ? [...plan.text.dropped] : []
   };
 }

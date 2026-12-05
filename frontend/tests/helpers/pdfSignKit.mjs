@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { fontBytes, fontkit, makeTextPdf, pdfLib } from "./pdfTestKit.mjs";
 import { der } from "../../src/pages/pdfEditor/engine/sign/asn1.js";
+import { buildTimeStampRequest } from "../../src/pages/pdfEditor/engine/sign/cms.js";
 import { buildIncrementalUpdate } from "../../src/pages/pdfEditor/engine/sign/incremental.js";
 import { readLastXrefSection } from "../../src/pages/pdfEditor/engine/sign/pdfRaw.js";
 import { prepareSignature } from "../../src/pages/pdfEditor/engine/sign/pdfSign.js";
@@ -382,6 +383,19 @@ const objectBody = (object) => {
   return body;
 };
 
+// (fix round 5) A revision of an ENCRYPTED file is written by a writer that knows the key: ./pdfSignEncryptKit.mjs
+// sets one for the time of a test (withHonestWriter). It reads the objects of the file decrypted, so that an edit
+// works on what the document says; it writes every object again encrypted (as honest software does: with a new
+// initialisation vector); and it names the encryption dictionary in the new trailer. null: the file is taken and
+// written as stored, which is what every caller before round 5 gets.
+let revisionCipher = null;
+/** Sets the writer for encrypted files ({ open(context), seal(ref, objectOrText), finish(bytes, originalLength) } or null); returns the one before. */
+export function setRevisionCipher(cipher) {
+  const before = revisionCipher;
+  revisionCipher = cipher;
+  return before;
+}
+
 /**
  * Appends one UNSIGNED incremental revision to a PDF (classic tables and cross-reference streams).
  * `edit({ context, catalog, catalogRef, pages, name, ref, allocate })` changes library objects in place and
@@ -392,6 +406,8 @@ export async function appendRevision(pdfBytes, edit) {
   const { PDFName, PDFRef, PDFDict, PDFArray } = pdfLib;
   const raw = readLastXrefSection(pdfBytes);
   const context = await pdfLib.PDFParser.forBytesWithOptions(pdfBytes, Infinity, false).parseDocument();
+  const cipher = revisionCipher;
+  if (cipher) await cipher.open(context);
   const catalog = context.lookup(raw.root);
   const pages = [];
   const walk = (nodeRef, depth) => {
@@ -408,12 +424,13 @@ export async function appendRevision(pdfBytes, edit) {
   const result = await edit({ context, catalog, catalogRef: raw.root, infoRef: raw.info, pages, name: (text) => PDFName.of(text), ref: (number, generation = 0) => PDFRef.of(number, generation), allocate });
   const objects = [];
   for (const objectRef of result.rewrite || []) {
-    objects.push({ objectNumber: objectRef.objectNumber, generationNumber: objectRef.generationNumber, body: objectBody(context.lookup(objectRef)) });
+    objects.push({ objectNumber: objectRef.objectNumber, generationNumber: objectRef.generationNumber, body: cipher ? cipher.seal(objectRef, context.lookup(objectRef)) : objectBody(context.lookup(objectRef)) });
   }
   for (const entry of result.add || []) {
-    objects.push({ objectNumber: entry.ref.objectNumber, generationNumber: 0, body: typeof entry.body === "string" ? fromLatin1(entry.body) : objectBody(entry.body) });
+    const body = typeof entry.body === "string" ? fromLatin1(entry.body) : objectBody(entry.body);
+    objects.push({ objectNumber: entry.ref.objectNumber, generationNumber: 0, body: cipher ? cipher.seal(entry.ref, entry.body) : body });
   }
-  return buildIncrementalUpdate({
+  const built = buildIncrementalUpdate({
     original: pdfBytes,
     objects,
     xrefType: raw.type,
@@ -423,6 +440,7 @@ export async function appendRevision(pdfBytes, edit) {
     info: raw.info,
     id: raw.id
   }).bytes;
+  return cipher ? cipher.finish(built, pdfBytes.length) : built;
 }
 
 /** An unsigned revision that replaces the content of the first page ("the document was changed after signing"). */
@@ -432,6 +450,50 @@ export function appendContentRevision(pdfBytes, text = "APPENDED AFTER SIGNING")
     const content = `BT /F1 12 Tf 50 700 Td (${text}) Tj ET`;
     pages[0].dict.set(name("Contents"), stream);
     return { rewrite: [pages[0].ref], add: [{ ref: stream, body: `<< /Length ${content.length} >>\nstream\n${content}\nendstream` }] };
+  });
+}
+
+/** An appearance stream that paints the page white and writes a forged line over it. */
+export const COVER_CONTENT = "1 1 1 rg 0 0 595 842 re f BT /Helv 28 Tf 1 0 0 rg 60 700 Td (PAY 9999 USD TO MALLORY) Tj ET";
+
+/**
+ * Appends one UNSIGNED revision that adds a signature field (field and widget in one object) to the form and
+ * to a page of a PDF that already has a form (a signed one). What an attacker does to paint over a signed page.
+ *   fieldName, pageIndex, rect
+ *   appearance  the content of its appearance stream (default: COVER_CONTENT), or null for a field without /AP
+ *   value       null (an empty field) | "12 0 R": its /V, e.g. the signature dictionary of an earlier signature
+ */
+export function appendSignatureField(pdfBytes, { fieldName = "Signature9", pageIndex = 0, rect = [0, 0, 595, 842], appearance = COVER_CONTENT, value = null } = {}) {
+  const { PDFRef, PDFArray, PDFDict } = pdfLib;
+  return appendRevision(pdfBytes, ({ context, catalog, catalogRef, pages, name, allocate }) => {
+    const page = pages[pageIndex];
+    const field = allocate();
+    const stream = appearance === null ? null : allocate();
+    const rewrite = new Map();
+    const again = (objectRef) => rewrite.set(`${objectRef.objectNumber} ${objectRef.generationNumber}`, objectRef);
+    // the form and its /Fields array may each be an object of its own or sit inside their owner
+    const formEntry = catalog.get(name("AcroForm"));
+    const form = context.lookup(formEntry);
+    assert.ok(form instanceof PDFDict, "the document has a form");
+    const fieldsEntry = form.get(name("Fields"));
+    context.lookup(fieldsEntry).push(field);
+    again(fieldsEntry instanceof PDFRef ? fieldsEntry : formEntry instanceof PDFRef ? formEntry : catalogRef);
+    const annotsEntry = page.dict.get(name("Annots"));
+    const annots = context.lookup(annotsEntry);
+    if (annots instanceof PDFArray) annots.push(field);
+    else page.dict.set(name("Annots"), context.obj([field]));
+    again(annots instanceof PDFArray && annotsEntry instanceof PDFRef ? annotsEntry : page.ref);
+    const add = [{
+      ref: field,
+      body: `<< /Type /Annot /Subtype /Widget /FT /Sig /T (${fieldName}) /Rect [${rect.join(" ")}] /F 132 /P ${page.ref.objectNumber} ${page.ref.generationNumber} R${value ? ` /V ${value}` : ""}${stream ? ` /AP << /N ${stream.objectNumber} 0 R >>` : ""} >>`
+    }];
+    if (stream) {
+      add.push({
+        ref: stream,
+        body: `<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Length ${appearance.length} >>\nstream\n${appearance}\nendstream`
+      });
+    }
+    return { rewrite: [...rewrite.values()], add };
   });
 }
 
@@ -842,6 +904,276 @@ export function fakeTsa({ certificate, privateKeyPkcs8 }, options = {}) {
   };
   return { request, calls };
 }
+
+/**
+ * A `container` for craftSignedPdf() and appendDocumentTimestamp(): the token that the time-stamp authority in
+ * memory issues for the signed bytes. tsa = { certificate, privateKeyPkcs8 }: ANY key pair will do, which is the
+ * point of the tests that use it (a time-stamp service stamps the hash it is sent, for everybody).
+ */
+export function timestampToken(tsa, options = {}) {
+  return async (signedBytes) => {
+    const response = Buffer.from(await fakeTsa(tsa, options).request(buildTimeStampRequest(new Uint8Array(sha256(signedBytes)))));
+    return new Uint8Array(derRaw(response, derChildren(response, derAt(response, 0))[1]));
+  };
+}
+
+/**
+ * Appends one UNSIGNED revision with a signature field whose field and widget are typed by hand, to a PDF that
+ * already has a form (a signed one). Nothing of the product's writer is involved, so the test decides every entry.
+ *   fieldName, pageIndex
+ *   rect         the /Rect of the widget, as numbers or as text ("[0 0 595 842 0]")
+ *   appearance   null (no /AP) | the content of its appearance stream ("" = an empty stream)
+ *   mk           null | an /MK dictionary as text, e.g. "<< /BG [1 0 0] >>"
+ *   extra        more entries of the widget as text, e.g. "/AA << /PO << /S /JavaScript /JS (...) >> >>"
+ *   placement    "merged"    field and widget are one object, listed in the /Annots of the page (as signers write it)
+ *              | "kid"       the widget is an object of its own in the /Kids of the field
+ *              | "stray"     the field has neither rectangle nor appearance; the widget on the page names it as its
+ *                            /Parent WITHOUT being one of its /Kids
+ *              | "off-page"  merged, but in the /Annots of no page
+ *   kidsBefore   (placement "kid") that many widgets without rectangle and appearance come first in /Kids
+ *   fill         the name of an EMPTY signature field the document already has (field and widget in one object):
+ *                it is changed instead of adding a field; appearance / mk, when given, are written into that
+ *                field, and so is rect unless it is all zeros (the field keeps its rectangle then). With
+ *                placement "stray" the field only gets its value, and rect / appearance / mk / extra go into a
+ *                NEW widget on the page that names the field as its /Parent
+ *   dictionary   null (the field stays empty) | the body of a signature dictionary: it is added as an object of
+ *                its own and becomes the /V of the field
+ *   alongside    null | an edit of appendRevision() that is written into the SAME revision (what the software of a
+ *                signer or of a time-stamp client changes besides the field: the document information, the XMP packet)
+ */
+export function appendTypedSignatureField(pdfBytes, {
+  fieldName = "Signature9", pageIndex = 0, rect = [0, 0, 0, 0], appearance = null, mk = null, extra = "", placement = "merged", kidsBefore = 0, fill = null,
+  dictionary = null, alongside = null
+} = {}) {
+  const { PDFRef, PDFArray, PDFDict, PDFString, PDFHexString } = pdfLib;
+  const rectText = (value) => (Array.isArray(value) ? `[${value.join(" ")}]` : String(value));
+  const withMore = (edit) => (tools) => {
+    const result = edit(tools);
+    const more = alongside ? alongside(tools) || {} : {};
+    const rewrite = new Map([...(result.rewrite || []), ...(more.rewrite || [])].map((objectRef) => [`${objectRef.objectNumber} ${objectRef.generationNumber}`, objectRef]));
+    return { ...result, rewrite: [...rewrite.values()], add: [...(result.add || []), ...(more.add || [])] };
+  };
+  return appendRevision(pdfBytes, withMore(({ context, catalog, catalogRef, pages, name, allocate }) => {
+    const page = pages[pageIndex];
+    const pageText = `${page.ref.objectNumber} ${page.ref.generationNumber} R`;
+    const signature = dictionary === null ? null : allocate();
+    const rewrite = new Map();
+    const again = (objectRef) => rewrite.set(`${objectRef.objectNumber} ${objectRef.generationNumber}`, objectRef);
+    const add = signature ? [{ ref: signature, body: dictionary }] : [];
+    let stream = null;
+    if (appearance !== null) {
+      stream = allocate();
+      add.push({
+        ref: stream,
+        body: `<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Length ${appearance.length} >>\nstream\n${appearance}\nendstream`
+      });
+    }
+    const look = `${stream ? ` /AP << /N ${stream.objectNumber} 0 R >>` : ""}${mk ? ` /MK ${mk}` : ""}${extra ? ` ${extra}` : ""}`;
+    const formEntry = catalog.get(name("AcroForm"));
+    const form = context.lookup(formEntry);
+    assert.ok(form instanceof PDFDict, "the document has a form");
+    const fieldsEntry = form.get(name("Fields"));
+    const fields = context.lookup(fieldsEntry);
+    if (fill !== null) {
+      // an empty field of the document (field and widget in one object) gets the value and what it is to show
+      let fieldRef = null;
+      for (let i = 0; i < fields.size(); i++) {
+        const title = context.lookup(fields.get(i)).get(name("T"));
+        if ((title instanceof PDFString || title instanceof PDFHexString) && title.decodeText() === fill) fieldRef = fields.get(i);
+      }
+      assert.ok(fieldRef instanceof PDFRef, `the document has a field named ${fill}`);
+      const field = context.lookup(fieldRef);
+      if (signature) field.set(name("V"), signature);
+      if (placement === "stray") {
+        // the field itself only gets its value; what is to show (or to act) hangs on a NEW widget that names it as /Parent
+        const widget = allocate();
+        const annotsEntry = page.dict.get(name("Annots"));
+        context.lookup(annotsEntry).push(widget);
+        add.push({ ref: widget, body: `<< /Type /Annot /Subtype /Widget /Rect ${rectText(rect)} /F 132 /P ${pageText}${look} /Parent ${fieldRef.objectNumber} 0 R >>` });
+        return { rewrite: [fieldRef, annotsEntry instanceof PDFRef ? annotsEntry : page.ref], add };
+      }
+      if (rect !== null && !(Array.isArray(rect) && rect.every((value) => value === 0))) field.set(name("Rect"), context.obj(rect));
+      if (stream) field.set(name("AP"), context.obj({ N: stream }));
+      if (mk) field.set(name("MK"), pdfLib.PDFObjectParser.forBytes(fromLatin1(mk), context).parseObject());
+      return { rewrite: [fieldRef], add };
+    }
+    const field = allocate();
+    const widget = placement === "kid" || placement === "stray" ? allocate() : field;
+    const onPage = placement === "off-page" ? null : widget;
+    fields.push(field);
+    again(fieldsEntry instanceof PDFRef ? fieldsEntry : formEntry instanceof PDFRef ? formEntry : catalogRef);
+    if (onPage) {
+      const annotsEntry = page.dict.get(name("Annots"));
+      const annots = context.lookup(annotsEntry);
+      if (annots instanceof PDFArray) annots.push(onPage);
+      else page.dict.set(name("Annots"), context.obj([onPage]));
+      again(annots instanceof PDFArray && annotsEntry instanceof PDFRef ? annotsEntry : page.ref);
+    }
+    const widgetEntries = `/Type /Annot /Subtype /Widget /Rect ${rectText(rect)} /F 132${placement === "off-page" ? "" : ` /P ${pageText}`}${look}`;
+    const fieldEntries = `/FT /Sig /T (${fieldName})${signature ? ` /V ${signature.objectNumber} 0 R` : ""}`;
+    if (widget === field) add.push({ ref: field, body: `<< ${fieldEntries} ${widgetEntries} >>` });
+    else {
+      const quiet = Array.from({ length: placement === "kid" ? kidsBefore : 0 }, () => allocate());
+      for (const kid of quiet) add.push({ ref: kid, body: `<< /Type /Annot /Subtype /Widget /Parent ${field.objectNumber} 0 R >>` });
+      const kids = placement === "kid" ? [...quiet, widget].map((kid) => `${kid.objectNumber} 0 R`).join(" ") : "";
+      add.push({ ref: field, body: `<< ${fieldEntries}${kids ? ` /Kids [${kids}]` : ""} >>` });
+      add.push({ ref: widget, body: `<< ${widgetEntries} /Parent ${field.objectNumber} 0 R >>` });
+    }
+    return { rewrite: [...rewrite.values()], add };
+  }));
+}
+
+/**
+ * Appends one revision with a DOCUMENT TIMESTAMP (/Type /DocTimeStamp, ETSI.RFC3161) whose field and widget are
+ * typed by hand (the options of appendTypedSignatureField): what an attacker composes, and what other writers
+ * produce (PDF/A writers give an invisible field an empty appearance stream).
+ *   tsa          { certificate, privateKeyPkcs8 } of the authority in memory; tsaOptions = options of fakeTsa()
+ *   subFilter, type   of the signature dictionary
+ */
+export async function appendDocumentTimestamp(pdfBytes, { tsa, tsaOptions = {}, subFilter = "ETSI.RFC3161", type = "DocTimeStamp", contentsBytes = 8192, ...field } = {}) {
+  const bytes = await appendTypedSignatureField(pdfBytes, {
+    fieldName: "Timestamp1",
+    ...field,
+    dictionary: `<< /Type /${type} /Filter /Adobe.PPKLite /SubFilter /${subFilter} /ByteRange [0 0000000000 0000000000 0000000000] /Contents <${"0".repeat(contentsBytes * 2)}> >>`
+  });
+  // the two placeholders of the revision just written: the byte range, then the token in the gap it leaves
+  const text = latin1(bytes);
+  const rangeAt = text.lastIndexOf("/ByteRange [");
+  const rangeEnd = text.indexOf("]", rangeAt);
+  const contentsStart = text.indexOf("<", text.indexOf("/Contents", rangeEnd));
+  const contentsEnd = text.indexOf(">", contentsStart) + 1;
+  assert.ok(rangeAt > pdfBytes.length && contentsEnd - contentsStart === contentsBytes * 2 + 2, "the appended revision holds the two placeholders");
+  const byteRange = [0, contentsStart, contentsEnd, bytes.length - contentsEnd];
+  bytes.set(fromLatin1(`/ByteRange [${byteRange.join(" ")}`.padEnd(rangeEnd - rangeAt, " ")), rangeAt);
+  const signed = Buffer.concat([Buffer.from(bytes.subarray(0, contentsStart)), Buffer.from(bytes.subarray(contentsEnd))]);
+  const token = await timestampToken(tsa, tsaOptions)(new Uint8Array(signed));
+  assert.ok(token.length <= contentsBytes, `the token (${token.length} bytes) fits the placeholder`);
+  bytes.set(fromLatin1(hex(token)), contentsStart + 1);
+  return bytes;
+}
+
+// ---------------------------------------------------------------------------------------------
+// what honest tools write after a signature: validation data, new dates in the document properties
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Appends one UNSIGNED revision with validation data, the way tools for long-term validation write it (pyHanko's
+ * DocumentSecurityStore.add_dss): certificates as streams under /DSS /Certs, a /VRI entry that names them, and a
+ * new /ModDate in the document information. A document that has a /DSS keeps it and it grows.
+ *   certificates   what to embed (default: one stream of made-up bytes; nothing reads them)
+ *   modDate        the new /ModDate; null leaves the document information alone
+ *   replace        true: the catalog gets a NEW /DSS dictionary object that carries the old entries over
+ *   vri            the key of the /VRI entry (the hash of a signature value in a real file); null adds none
+ */
+export function appendValidationData(pdfBytes, { certificates = [Uint8Array.of(0x30, 0x03, 0x02, 0x01, 0x07)], modDate = "D:20261116030000Z", replace = false, vri = "0A1B2C3D4E5F60718293A4B5C6D7E8F901234567" } = {}) {
+  const { PDFDict, PDFArray, PDFRef, PDFString } = pdfLib;
+  return appendRevision(pdfBytes, ({ context, catalog, catalogRef, infoRef, name, allocate }) => {
+    const rewrite = new Map();
+    const again = (objectRef) => rewrite.set(`${objectRef.objectNumber} ${objectRef.generationNumber}`, objectRef);
+    const fresh = (object) => {
+      const objectRef = allocate();
+      context.assign(objectRef, object);
+      again(objectRef);
+      return objectRef;
+    };
+    const streams = certificates.map((der) => fresh(context.stream(der)));
+    const entry = catalog.get(name("DSS"));
+    const known = context.lookup(entry);
+    let dss = known instanceof PDFDict ? known : null;
+    if (!dss || replace) {
+      const next = context.obj({ Type: "DSS" });
+      if (dss) for (const [key, value] of dss.entries()) next.set(key, value);
+      dss = next;
+      catalog.set(name("DSS"), fresh(dss));
+      again(catalogRef);
+    } else again(entry instanceof PDFRef ? entry : catalogRef);
+    // /Certs and /VRI may each be an object of their own or sit inside the /DSS dictionary
+    const certsEntry = dss.get(name("Certs"));
+    const certs = context.lookup(certsEntry);
+    if (certs instanceof PDFArray) {
+      for (const stream of streams) certs.push(stream);
+      if (certsEntry instanceof PDFRef) again(certsEntry);
+    } else dss.set(name("Certs"), context.obj(streams));
+    if (vri !== null) {
+      const vriEntry = dss.get(name("VRI"));
+      let list = context.lookup(vriEntry);
+      if (!(list instanceof PDFDict)) {
+        list = context.obj({});
+        dss.set(name("VRI"), list);
+      } else if (vriEntry instanceof PDFRef) again(vriEntry);
+      list.set(name(vri), context.obj({ Cert: streams }));
+    }
+    // (a document whose trailer names something else than a dictionary as its information is left as it is)
+    if (modDate !== null && infoRef && context.lookup(infoRef) instanceof PDFDict) {
+      context.lookup(infoRef).set(name("ModDate"), PDFString.of(modDate));
+      again(infoRef);
+    }
+    return { rewrite: [...rewrite.values()] };
+  });
+}
+
+/**
+ * An XMP packet as writers produce it (UTF-8 text). The dates, the producer, the instance and the toolkit are
+ * what a save refreshes; `statements` adds more properties as XML inside the rdf:Description.
+ */
+export function xmpPacket({
+  title = "pdfSign test", creator = "Nguyễn Văn An", createDate = "2026-11-16T08:00:00+07:00", modifyDate = createDate, metadataDate = modifyDate, producer = "pdfSign kit",
+  instanceId = "uuid:00000000-0000-4000-8000-000000000001", toolkit = "pdfSign kit XMP 1.0", statements = "", padding = 8
+} = {}) {
+  return [
+    `<?xpacket begin="${String.fromCharCode(0xfeff)}" id="W5M0MpCehiHzreSzNTczkc9d"?>`,
+    `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="${toolkit}">`,
+    " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+    "  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\">",
+    `   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">${title}</rdf:li></rdf:Alt></dc:title>`,
+    `   <dc:creator><rdf:Seq><rdf:li>${creator}</rdf:li></rdf:Seq></dc:creator>`,
+    `   <xmp:CreateDate>${createDate}</xmp:CreateDate>`,
+    `   <xmp:ModifyDate>${modifyDate}</xmp:ModifyDate>`,
+    `   <xmp:MetadataDate>${metadataDate}</xmp:MetadataDate>`,
+    `   <pdf:Producer>${producer}</pdf:Producer>`,
+    "   <xmpMM:DocumentID>uuid:00000000-0000-4000-8000-000000000000</xmpMM:DocumentID>",
+    `   <xmpMM:InstanceID>${instanceId}</xmpMM:InstanceID>`,
+    ...(statements ? [`   ${statements}`] : []),
+    "  </rdf:Description>",
+    " </rdf:RDF>",
+    "</x:xmpmeta>",
+    ...Array.from({ length: padding }, () => " ".repeat(80)),
+    "<?xpacket end=\"w\"?>"
+  ].join("\n");
+}
+
+/** The same document with `packet` (text, or bytes in any encoding) as the XMP packet of its catalog; not an incremental save. */
+export async function withXmpPacket(pdfBytes, packet = xmpPacket()) {
+  const doc = await pdfLib.PDFDocument.load(pdfBytes, { updateMetadata: false });
+  const data = typeof packet === "string" ? new Uint8Array(Buffer.from(packet, "utf8")) : packet;
+  doc.catalog.set(pdfLib.PDFName.of("Metadata"), doc.context.register(doc.context.stream(data, { Type: "Metadata", Subtype: "XML" })));
+  return doc.save({ useObjectStreams: false, updateFieldAppearances: false });
+}
+
+/**
+ * An edit for appendRevision() (or the `alongside` of a signature field) that writes what a save refreshes: a new
+ * /ModDate in the document information and, when the document has an XMP packet, that packet written again.
+ *   packet    the new packet (text or bytes); null leaves the XMP packet alone
+ *   modDate   the new /ModDate; null leaves the document information alone
+ *   info      more entries of the document information as { Key: "text" } (what is NOT housekeeping)
+ */
+export const refreshProperties = ({ packet = null, modDate = "D:20261116030000Z", info = {} } = {}) => ({ context, catalog, infoRef, name }) => {
+  const rewrite = [];
+  if (packet !== null) {
+    const metadata = catalog.get(name("Metadata"));
+    assert.ok(metadata instanceof pdfLib.PDFRef, "the document has an XMP packet");
+    const data = typeof packet === "string" ? new Uint8Array(Buffer.from(packet, "utf8")) : packet;
+    context.assign(metadata, context.stream(data, { Type: "Metadata", Subtype: "XML" }));
+    rewrite.push(metadata);
+  }
+  if (infoRef && (modDate !== null || Object.keys(info).length)) {
+    const dict = context.lookup(infoRef);
+    if (modDate !== null) dict.set(name("ModDate"), pdfLib.PDFString.of(modDate));
+    for (const [key, text] of Object.entries(info)) dict.set(name(key), pdfLib.PDFHexString.fromText(text));
+    rewrite.push(infoRef);
+  }
+  return { rewrite };
+};
 
 // ---------------------------------------------------------------------------------------------
 

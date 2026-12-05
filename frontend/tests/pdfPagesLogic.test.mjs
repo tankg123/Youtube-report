@@ -97,7 +97,8 @@ test("page numbers are written back as a range, and an extract is named after th
   assert.equal(extractFileName("hop-dong", [3, 4, 5]), "hop-dong-pages-3-5.pdf");
   assert.equal(extractFileName("hop-dong.pdf", [1, 3, 4, 7]), "hop-dong-pages-1,3-4,7.pdf");
   assert.equal(extractFileName("hop-dong", [2]), "hop-dong-pages-2.pdf");
-  assert.equal(extractFileName("", [2, 3]), "document-pages-2-3.pdf");
+  // a document without a name is called what the editor shows for it (owner#6; "Chưa đặt tên" in Vietnamese)
+  assert.equal(extractFileName("", [2, 3]), "Untitled-pages-2-3.pdf");
   assert.equal(extractFileName("a", [1, 3, 5, 7, 9, 11, 13]), "a-pages-1-13.pdf", "too many separate pages are named by the first and the last");
 });
 
