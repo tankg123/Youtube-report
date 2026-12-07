@@ -1,10 +1,9 @@
 import { useState } from "react";
+// Source: https://www.gstatic.com/youtube/app_shell/icon_new_content_owner_picker_active_2x.png
+import contentOwnerIcon from "../assets/icon_new_content_owner_picker_active_2x.png";
 
-// Only render an explicitly selected uploaded logo. Random-color mode supplies
-// no source and leaves the colored circle completely empty.
-export default function BrandLogoImage({ src, alt = "ANS Network", className = "" }) {
+export default function BrandLogoImage({ src = contentOwnerIcon, alt = "ANS Network" }) {
   const [failedSrc, setFailedSrc] = useState(null);
-  if (!src) return null;
 
   const initials = String(alt).trim().split(/\s+/).filter(Boolean).slice(0, 3)
     .map((word) => Array.from(word)[0]).join("").toUpperCase() || "ANS";
@@ -14,7 +13,7 @@ export default function BrandLogoImage({ src, alt = "ANS Network", className = "
       <span
         role="img"
         aria-label={alt}
-        className={`inline-flex shrink-0 items-center justify-center rounded-full bg-slate-700 text-white text-xs font-black ${className}`}
+        className="inline-flex h-full w-full shrink-0 items-center justify-center rounded-full bg-slate-700 text-white text-xs font-black"
       >
         {initials}
       </span>
@@ -25,7 +24,7 @@ export default function BrandLogoImage({ src, alt = "ANS Network", className = "
     <img
       src={src}
       alt={alt}
-      className={className}
+      className="h-full w-full object-cover"
       onError={() => setFailedSrc(src)}
       onLoad={() => setFailedSrc(null)}
     />

@@ -88,7 +88,6 @@ export default function SettingsPage() {
                 <BrandLogoImage
                   src={useUploadedLogo ? form.logo_data_url : undefined}
                   alt={form.brand_name || "ANS Network"}
-                  className={useUploadedLogo ? "w-full h-full object-cover" : "w-20 h-20 object-contain"}
                 />
               </div>
               <p className="mt-4 font-black text-slate-950">{form.brand_name || "ANS Network"}</p>
@@ -116,7 +115,7 @@ export default function SettingsPage() {
                     className={`rounded-2xl border px-4 py-4 text-left font-black ${form.logo_mode === "random" ? "border-blue-500 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-700"}`}
                   >
                     {t("Random color logo")}
-                    <span className="block mt-1 text-xs font-bold text-slate-500">{t("Use the current random round color.")}</span>
+                    <span className="block mt-1 text-xs font-bold text-slate-500">{t("White building icon on a randomly colored circle.")}</span>
                   </button>
                   <button
                     type="button"

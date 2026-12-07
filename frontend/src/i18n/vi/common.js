@@ -134,7 +134,7 @@ export default {
   "Brand name": "Tên thương hiệu",
   "Sidebar logo": "Logo thanh bên",
   "Random color logo": "Logo màu ngẫu nhiên",
-  "Use the current random round color.": "Dùng màu tròn ngẫu nhiên hiện tại.",
+  "White building icon on a randomly colored circle.": "Biểu tượng tòa nhà trắng trên nền tròn có màu ngẫu nhiên.",
   "Uploaded logo": "Logo tải lên",
   "Use your uploaded logo image.": "Dùng ảnh logo bạn đã tải lên.",
   "Upload sidebar logo": "Tải lên logo thanh bên",

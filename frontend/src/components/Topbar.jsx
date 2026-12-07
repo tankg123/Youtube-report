@@ -294,7 +294,7 @@ export default function Topbar() {
             className="w-9 h-9 shrink-0 rounded-full border border-slate-200 flex items-center justify-center overflow-hidden"
             style={{ backgroundColor: useUploadedLogo ? "transparent" : logoColor }}
           >
-            <BrandLogoImage src={useUploadedLogo ? settings.logo_data_url : undefined} alt={brandName} className={useUploadedLogo ? "h-full w-full object-cover" : "w-6 h-6 object-contain"} />
+            <BrandLogoImage src={useUploadedLogo ? settings.logo_data_url : undefined} alt={brandName} />
           </div>
           <div className="min-w-0">
             <p className="truncate text-sm font-black text-slate-950">{brandName}</p>
@@ -401,7 +401,7 @@ export default function Topbar() {
                   className="h-9 w-9 shrink-0 rounded-full flex items-center justify-center overflow-hidden"
                   style={{ backgroundColor: useUploadedLogo ? "transparent" : logoColor }}
                 >
-                  <BrandLogoImage src={useUploadedLogo ? settings.logo_data_url : undefined} alt={brandName} className="h-full w-full object-cover" />
+                  <BrandLogoImage src={useUploadedLogo ? settings.logo_data_url : undefined} alt={brandName} />
                 </div>
                 <div className="min-w-0">
                   <p className="truncate font-black text-slate-950">{brandName}</p>

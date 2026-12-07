@@ -166,7 +166,6 @@ export default function Sidebar() {
           <BrandLogoImage
             src={useUploadedLogo ? settings.logo_data_url : undefined}
             alt={settings.brand_name || "ANS Network"}
-            className={useUploadedLogo ? "w-full h-full object-cover" : "w-16 h-16 object-contain"}
           />
         </div>
 
