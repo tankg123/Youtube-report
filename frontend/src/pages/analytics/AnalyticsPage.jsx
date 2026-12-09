@@ -249,13 +249,15 @@ function RevenueRoute() {
 }
 
 function AnalyticsShell() {
-  const { isSidebarVisible, loading: loadingMenu } = useSystemSettings();
+  const { isSidebarVisible, unlockedSidebarPage, loading: loadingMenu } = useSystemSettings();
   const { t, formatDate, formatNumber } = useI18n();
   const { canViewSettings } = useAuth() || {};
   const location = useLocation();
   const { bootstrap, bootstrapLoading, bootstrapError, reloadBootstrap, owners, owner, permissions, filters, setFilters, toast, hideToast } = useAnalytics();
   const { view, tab, channelId } = useMemo(() => resolveView(location.pathname), [location.pathname]);
   const sections = ANALYTICS_SECTIONS.filter((section) => (!section.monetary || permissions.canMonetary) && isSidebarVisible(sectionPath(section)));
+  const pageId = channelId ? "/analytic/channels#detail" : `${BASE}/${tab}`;
+  const pageUnlocked = unlockedSidebarPage === pageId;
   // The /networks route and the cms-auth endpoints behind it are admin-only (canViewSettings).
   const canOpenNetworks = Boolean(canViewSettings);
   const storedDays = Number(owner?.coverage?.days) || 0;
@@ -264,9 +266,9 @@ function AnalyticsShell() {
   let body;
   if (loadingMenu) {
     body = <LoadingPanel rows={6} />;
-  } else if (!sections.length) {
+  } else if (!sections.length && !pageUnlocked) {
     body = <InlineMessage>{t("No visible subpages.")}</InlineMessage>;
-  } else if (!isSidebarVisible(`${BASE}/${tab}`) || (channelId && !isSidebarVisible("/analytic/channels#detail"))) {
+  } else if (!pageUnlocked && (!isSidebarVisible(`${BASE}/${tab}`) || (channelId && !isSidebarVisible(pageId)))) {
     body = channelId && isSidebarVisible("/analytic/channels")
       ? <Navigate to={{ pathname: "/analytic/channels", search: location.search }} replace /> : redirect;
   } else if (bootstrapError && !bootstrap) {
@@ -295,7 +297,7 @@ function AnalyticsShell() {
         {owner && !permissions.connected && <DisconnectedBanner owner={owner} canOpenNetworks={canOpenNetworks} />}
         <SectionTabs sections={sections} active={tab} search={location.search} />
         <Routes>
-          <Route index element={redirect} />
+          <Route index element={pageUnlocked ? <OverviewView /> : redirect} />
           <Route path="overview" element={<OverviewView />} />
           <Route path="channels" element={<ChannelsView />} />
           <Route path="channels/:channelId" element={<ChannelDetailView />} />

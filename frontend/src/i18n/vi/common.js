@@ -22,6 +22,10 @@ export default {
   "Show {page} in the sidebar?": "Hiển thị {page} trên thanh bên?",
   "Hide {page} from the sidebar?": "Ẩn {page} khỏi thanh bên?",
   "Sidebar confirmation code": "Mã xác nhận thanh bên",
+  "This page is hidden": "Trang này đang được ẩn",
+  "Unlock page": "Mở khóa trang",
+  "Could not unlock this page.": "Không thể mở khóa trang này.",
+  "Only administrators can unlock this page.": "Chỉ quản trị viên mới có thể mở khóa trang này.",
   "Analytic": "Analytic",
   // Navigation — Sidebar, Topbar (mobile sections) and MobileNav share these menu names.
   "Home": "Trang chủ",

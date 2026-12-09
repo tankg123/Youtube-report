@@ -6,6 +6,7 @@ export default {
   "Set SIDEBAR_SETTINGS_CODE on the backend before changing the sidebar.": "Hãy cấu hình SIDEBAR_SETTINGS_CODE trên backend trước khi thay đổi thanh bên.",
   "Incorrect sidebar code.": "Mã xác nhận thanh bên không đúng.",
   "Invalid sidebar item or visibility.": "Mục menu hoặc trạng thái hiển thị không hợp lệ.",
+  "Invalid sidebar page.": "Trang thanh bên không hợp lệ.",
   "No saved CMS refresh token is available.": "CMS này chưa có refresh token đã lưu.",
   "Could not check the saved CMS connection.": "Không thể kiểm tra kết nối CMS đã lưu.",
   "Configure a matching GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the server.": "Cấu hình đúng cặp GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trên server.",

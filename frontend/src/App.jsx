@@ -9,6 +9,7 @@ import {
 import { Loader2, LogOut, Mail, ShieldCheck, Sparkles } from "lucide-react";
 
 import Sidebar from "./components/Sidebar";
+import SidebarPageAccess from "./components/SidebarPageAccess";
 import Topbar from "./components/Topbar";
 import ChannelManagementPage from "./pages/ChannelManagementPage";
 import CollaboratorsPage from "./pages/CollaboratorsPage";
@@ -164,7 +165,7 @@ function PrivateLayout() {
       <main className="app-main flex-1 min-w-0">
         <Topbar />
 
-        <Routes>
+        <SidebarPageAccess><Routes>
           <Route path="/analytic/*" element={canViewAnalytics ? <Suspense fallback={<div className="p-12 flex justify-center" role="status"><Loader2 className="animate-spin text-indigo-600" size={36} /></div>}><AnalyticsPage /></Suspense> : <Navigate to={defaultPath} replace />} />
           <Route path="/analytics/*" element={<Navigate to="/analytic/overview" replace />} />
           <Route
@@ -391,7 +392,7 @@ function PrivateLayout() {
           <Route path="/settings/content-id" element={canViewContentIdSettings ? <ContentIdSettingsPage /> : <Navigate to={defaultPath} replace />} />
           <Route path="/locked" element={<LockedPage />} />
           <Route path="*" element={<Navigate to={defaultPath} replace />} />
-        </Routes>
+        </Routes></SidebarPageAccess>
       </main>
     </div>
   );
@@ -462,7 +463,7 @@ function HomeRoute() {
       <Sidebar />
       <main className="app-main flex-1 min-w-0">
         <Topbar />
-        <HomePage />
+        <SidebarPageAccess><HomePage /></SidebarPageAccess>
       </main>
     </div>
   ) : <HomePage publicView />;

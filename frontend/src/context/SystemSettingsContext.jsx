@@ -84,3 +84,13 @@ export function useSystemSettings() {
   }
   return context;
 }
+
+export function SidebarPageVisibility({ id, visibleContent, children }) {
+  const settings = useSystemSettings();
+  const value = useMemo(() => ({
+    ...settings,
+    unlockedSidebarPage: id,
+    isSidebarVisible: (item) => settings.isSidebarVisible(item) || visibleContent.includes(item)
+  }), [settings, id, visibleContent]);
+  return <SystemSettingsContext.Provider value={value}>{children}</SystemSettingsContext.Provider>;
+}

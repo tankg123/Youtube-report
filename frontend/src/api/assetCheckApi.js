@@ -2,13 +2,33 @@ import api from "./api";
 import { unwrapBlobError } from "../pages/claimManager/utils";
 import { readAssetExport } from "./readAssetExport.js";
 
-export async function searchArtistAssets({ networkId, artist, scope, type, pageToken }, signal) {
+export async function searchArtistAssets({ networkId, artist, keyword, scope, type, pageToken }, signal) {
   const { data } = await api.get("/content-id/asset-check/search", {
-    params: { network_id: networkId, artist, scope, type: type || undefined, page_token: pageToken || undefined },
+    params: { network_id: networkId, artist, keyword, scope, type: type || undefined, page_token: pageToken || undefined },
     signal,
     timeout: 120000
   });
   return data;
+}
+
+export async function getAssetQuota(networkId, signal) {
+  return (await api.get("/content-id/asset-check/quota", { params: { network_id: networkId }, signal })).data;
+}
+
+export async function getSavedNetworks(signal) {
+  return (await api.get("/content-id/asset-check/saved-networks", { signal })).data.networks;
+}
+
+export async function getSavedAssets(networkId, { page, size, filter }, signal) {
+  return (await api.get(`/content-id/asset-check/${networkId}/saved-assets`, { params: { page, page_size: size, ...filter }, signal })).data;
+}
+
+export async function saveSelectedAssets(networkId, selection, signal) {
+  return (await api.post(`/content-id/asset-check/${networkId}/saved-assets`, selection, { signal, timeout: 0 })).data;
+}
+
+export async function recheckSavedAssets(networkId, selection, signal) {
+  return (await api.post(`/content-id/asset-check/${networkId}/saved-assets/recheck`, { saved: selection }, { signal, timeout: 0 })).data;
 }
 
 export async function getAssetOwnership(networkId, assetId, signal) {
