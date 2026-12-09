@@ -1,6 +1,7 @@
 const service = require("./assetDeliveryService");
 const { getOwnershipContact, getOwnershipContacts } = require("./ownershipContactService");
 const store = require("./deliveryStore");
+const { compactOwnershipRights } = require("./ownershipTerritories");
 
 const RIGHTS_TYPES = ["general", "mechanical", "performance", "synchronization"];
 const SEARCH_TYPES = new Set(["sound_recording", "music_video", "art_track_video", "composition", "web", "movie", "episode"]);
@@ -45,14 +46,19 @@ async function excludeOwnedAssets(ctx, items, filters) {
   return items.filter((item) => remaining.has(item.id));
 }
 
-function searchFilters({ artist, scope, type = "" }) {
-  const name = text(artist).normalize("NFC");
-  if (!name || name.length > 200 || /[:,\r\n]/.test(name)) {
+function searchFilters({ artist, keyword, scope, type = "" }) {
+  const byKeyword = keyword !== undefined;
+  const name = text(byKeyword ? keyword : artist).normalize("NFC");
+  if (byKeyword && (artist !== undefined || !name || name.length > 200 || /[\r\n]/.test(name))) {
+    throw errorWithStatus("Enter one keyword (up to 200 characters).");
+  }
+  if (!byKeyword && (!name || name.length > 200 || /[:,\r\n]/.test(name))) {
     throw errorWithStatus("Enter one artist name without commas or colons (up to 200 characters).");
   }
   if (!["all", "owned", "external"].includes(scope)) throw errorWithStatus("Select an asset scope.");
   if (type !== "" && !SEARCH_TYPES.has(type)) throw errorWithStatus("Select a valid asset type.");
-  return { metadataSearchFields: `artist:${name}`, ...(type ? { type } : {}) };
+  const query = byKeyword ? { q: name } : { metadataSearchFields: `artist:${name}` };
+  return { ...query, ...(type ? { type } : {}) };
 }
 
 async function searchPage(ctx, filters, scope, pageToken, ownedIds) {
@@ -85,7 +91,8 @@ async function searchPage(ctx, filters, scope, pageToken, ownedIds) {
 
 async function searchArtistAssets(query) {
   const filters = searchFilters(query);
-  return searchPage(await contextFor(query.networkId), filters, query.scope, text(query.pageToken));
+  const ctx = { ...await contextFor(query.networkId), signal: query.signal };
+  return searchPage(ctx, filters, query.scope, text(query.pageToken));
 }
 
 async function* matchingPages(ctx, filters, scope, signal, ownedIds) {
@@ -123,10 +130,10 @@ function groupOwnership(ownership, submittingOwner = "") {
 const ASSET_ID = /^[A-Za-z0-9_-]{3,64}$/;
 const EFFECTIVE_FIELDS = { fetchMetadata: "effective", fetchOwnership: "effective" };
 
-async function getAssetOwnership({ networkId, assetId }) {
+async function getAssetOwnership({ networkId, assetId, signal }) {
   const id = text(assetId);
   if (!ASSET_ID.test(id)) throw errorWithStatus("A valid asset ID is required.");
-  const ctx = await contextFor(networkId);
+  const ctx = { ...await contextFor(networkId), signal };
   const asset = await readAssetWithOwnership(ctx, id);
   return describeAsset(asset, (ownerId) => getOwnershipContact(ctx, ownerId));
 }
@@ -141,7 +148,8 @@ async function readAssetWithOwnership(ctx, id) {
 
 async function describeAsset(asset, loadContact, { strictContacts = false } = {}) {
   const metadata = asset.metadataEffective || {};
-  const owners = await service.mapWithConcurrency([...groupOwnership(asset.ownershipEffective)], 3, async ([ownerId, rights]) => {
+  const owners = await service.mapWithConcurrency([...groupOwnership(asset.ownershipEffective)], 3, async ([ownerId, entries]) => {
+    const rights = compactOwnershipRights(entries);
     try {
       return { ...await loadContact(ownerId), rights };
     } catch (error) {
@@ -167,17 +175,25 @@ async function describeAsset(asset, loadContact, { strictContacts = false } = {}
   };
 }
 
-async function* iterateExportAssets({ networkId, items, filter, excludedIds = [], signal }) {
-  if (!filter && (!Array.isArray(items) || !items.length)) throw errorWithStatus("Select at least one asset to export.");
+function validateSelection({ items, filter, excludedIds = [] }) {
+  if (!filter && (!Array.isArray(items) || !items.length)) throw errorWithStatus("Select at least one asset.");
   const filters = filter ? searchFilters(filter) : null;
   if (!Array.isArray(excludedIds) || excludedIds.some((id) => typeof id !== "string" || !ASSET_ID.test(id))) {
     throw errorWithStatus("A valid asset ID is required.");
   }
   if (!filters && items.some((item) => !ASSET_ID.test(text(item?.id)))) throw errorWithStatus("A valid asset ID is required.");
+  return filters;
+}
+
+async function* iterateExportAssets({ networkId, items, filter, excludedIds = [], signal, strictContacts = false }) {
+  const filters = validateSelection({ items, filter, excludedIds });
   const work = new AbortController();
   const ctx = { ...await contextFor(networkId), signal: signal ? AbortSignal.any([signal, work.signal]) : work.signal };
   try {
-    yield* exportPages(ctx, { items, filter, filters, excludedIds });
+    const contacts = new Map();
+    for await (const selected of selectedPages(ctx, { items, filter, filters, excludedIds })) {
+      yield* describePage(ctx, selected, contacts, strictContacts);
+    }
   } finally {
     work.abort();
   }
@@ -189,9 +205,8 @@ function batches(values, size) {
   return result;
 }
 
-async function* exportPages(ctx, { items, filter, filters, excludedIds }) {
+async function* selectedPages(ctx, { items, filter, filters, excludedIds }) {
   const { signal } = ctx;
-  const contacts = new Map();
   let ownedIds;
   if (filter?.scope === "external") {
     ownedIds = new Set();
@@ -210,16 +225,30 @@ async function* exportPages(ctx, { items, filter, filters, excludedIds }) {
       seen.add(id);
       selected.push(item);
     }
-    yield* describePage(ctx, selected, contacts);
+    if (selected.length) yield selected;
     count += selected.length;
   }
-  if (!count) throw errorWithStatus("Select at least one asset to export.");
+  if (!count) throw errorWithStatus("Select at least one asset.");
+}
+
+async function selectedSnippets({ networkId, items, filter, excludedIds = [], signal }) {
+  const filters = validateSelection({ items, filter, excludedIds });
+  // Explicit IDs can be deduplicated against the database before contacting the CMS.
+  const ctx = filters ? { ...await contextFor(networkId), signal } : { signal };
+  const snippets = [];
+  for await (const page of selectedPages(ctx, { items, filter, filters, excludedIds })) {
+    for (const item of page) snippets.push({
+      id: text(item.id), title: text(item.title), type: text(item.type), created_at: text(item.created_at),
+      isrcs: textList(item.isrcs), custom_id: text(item.custom_id)
+    });
+  }
+  return snippets;
 }
 
 const EXPORT_FIELDS = "items(id,aliasId,type,timeCreated,label,metadataEffective(title,artist,isrc,upc,customId,label,album)," +
   "ownershipEffective(general(owner,type,ratio,territories),mechanical(owner,type,ratio,territories),performance(owner,type,ratio,territories),synchronization(owner,type,ratio,territories)))";
 
-async function* describePage(ctx, selected, contacts) {
+async function* describePage(ctx, selected, contacts, strictContacts) {
   const byId = new Map();
   const ownerIds = new Set();
   // assets.list accepts up to 50 IDs. Keep a bounded number of requests in flight.
@@ -235,7 +264,7 @@ async function* describePage(ctx, selected, contacts) {
     }
   });
   await service.mapWithConcurrency(batches([...ownerIds], 50), 3, async (ids) => {
-    const found = await getOwnershipContacts(ctx, ids);
+    const found = await getOwnershipContacts(ctx, ids, { strict: strictContacts });
     for (const [id, owner] of found) contacts.set(id, owner);
   });
   for (const snippet of selected) {
@@ -263,4 +292,4 @@ async function loadSelectedAssets(options) {
   return details;
 }
 
-module.exports = { describeAsset, getAssetOwnership, groupOwnership, iterateExportAssets, loadSelectedAssets, readAssetWithOwnership, searchArtistAssets };
+module.exports = { describeAsset, getAssetOwnership, groupOwnership, iterateExportAssets, loadSelectedAssets, readAssetWithOwnership, searchArtistAssets, selectedSnippets };

@@ -7,6 +7,9 @@ const { randomBytes } = require("crypto");
 const { Writable } = require("node:stream");
 const claims = require("../services/claimManagerService");
 const assetCheck = require("../services/assetCheckService");
+const savedAssets = require("../services/savedAssetStore");
+const partnerQuota = require("../services/partnerQuota");
+const { saveSelection, recheckSelection } = require("../services/savedAssetService");
 const { lookupOwnershipEmail } = require("../services/ownershipEmailService");
 const { buildAssetCheckWorkbook } = require("../services/assetCheckWorkbook");
 const store = require("../services/deliveryStore");
@@ -123,23 +126,61 @@ async function searchArtistAssets(req, res) {
     const result = await assetCheck.searchArtistAssets({
       networkId: req.query.network_id,
       artist: req.query.artist,
+      keyword: req.query.keyword,
       scope: req.query.scope,
       type: req.query.type,
-      pageToken: req.query.page_token
+      pageToken: req.query.page_token,
+      signal: abortSignalOf(res)
     });
-    res.json({ success: true, ...result });
+    if (!res.destroyed) res.json({ success: true, ...result });
   } catch (error) {
-    fail(res, error);
+    if (!res.destroyed) fail(res, error);
   }
 }
 
 async function getAssetOwnership(req, res) {
   try {
-    const result = await assetCheck.getAssetOwnership(req.params);
-    res.json({ success: true, ...result });
+    const result = await assetCheck.getAssetOwnership({ ...req.params, signal: abortSignalOf(res) });
+    if (!res.destroyed) res.json({ success: true, ...result });
   } catch (error) {
-    fail(res, error);
+    if (!res.destroyed) fail(res, error);
   }
+}
+
+function assetQuota(req, res) {
+  try {
+    res.json(partnerQuota.status(req.query.network_id));
+  } catch (error) { fail(res, error); }
+}
+
+function listSavedNetworks(req, res) {
+  try {
+    res.json({ networks: savedAssets.listNetworks(req.user.id) });
+  } catch (error) { fail(res, error); }
+}
+
+function listSavedAssets(req, res) {
+  try {
+    res.json(savedAssets.list(req.user.id, req.params.networkId, Number(req.query.page || 1),
+      Number(req.query.page_size || 100), { artist: req.query.artist, keyword: req.query.keyword }));
+  } catch (error) { fail(res, error); }
+}
+
+async function saveSelectedAssets(req, res) {
+  try {
+    const signal = abortSignalOf(res);
+    const result = await saveSelection(req.user.id, req.params.networkId, { items: req.body?.items,
+      filter: req.body?.filter, excludedIds: req.body?.excluded_ids, signal });
+    if (!signal?.aborted) res.json(result);
+  } catch (error) { if (!res.destroyed) fail(res, error); }
+}
+
+async function recheckSavedAssets(req, res) {
+  try {
+    const signal = abortSignalOf(res);
+    const result = await recheckSelection(req.user.id, req.params.networkId, req.body?.saved, signal);
+    if (!signal?.aborted) res.json(result);
+  } catch (error) { if (!res.destroyed) fail(res, error); }
 }
 
 async function exportSelectedAssets(req, res) {
@@ -149,10 +190,10 @@ async function exportSelectedAssets(req, res) {
   const framed = req.get("accept") === "application/x-ndjson";
   let heartbeat, output, assets;
   try {
-    assets = assetCheck.iterateExportAssets({
-      networkId: req.params.networkId, items: req.body?.items, filter: req.body?.filter,
-      excludedIds: req.body?.excluded_ids, signal: controller.signal
-    });
+    assets = req.body?.saved
+      ? savedAssets.exportSaved(req.user.id, req.params.networkId, req.body.saved, controller.signal)
+      : assetCheck.iterateExportAssets({ networkId: req.params.networkId, items: req.body?.items,
+        filter: req.body?.filter, excludedIds: req.body?.excluded_ids, signal: controller.signal });
     if (framed) {
       res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
       let written = 0;
@@ -293,6 +334,7 @@ function exportHistory(req, res) {
 }
 
 module.exports = {
+  assetQuota, listSavedAssets, listSavedNetworks, saveSelectedAssets, recheckSavedAssets,
   checkOwnershipEmail,
   confirm,
   exportHistory,

@@ -51,6 +51,11 @@ router.delete("/codes/:id", allowRoles(...CONTENT_ID_ROLES), deleteCode);
 
 router.get("/cms-networks", allowRoles(...CLAIM_MANAGER_ROLES), listCmsNetworks);
 router.get("/asset-check/search", allowRoles(...CONTENT_ID_ROLES), claims.searchArtistAssets);
+router.get("/asset-check/quota", allowRoles(...CONTENT_ID_ROLES), claims.assetQuota);
+router.get("/asset-check/saved-networks", allowRoles(...CONTENT_ID_ROLES), claims.listSavedNetworks);
+router.get("/asset-check/:networkId/saved-assets", allowRoles(...CONTENT_ID_ROLES), claims.listSavedAssets);
+router.post("/asset-check/:networkId/saved-assets", allowRoles(...CONTENT_ID_ROLES), claims.saveSelectedAssets);
+router.post("/asset-check/:networkId/saved-assets/recheck", allowRoles(...CONTENT_ID_ROLES), claims.recheckSavedAssets);
 router.get("/ownership-email", allowRoles(...CONTENT_ID_ROLES), claims.checkOwnershipEmail);
 router.post("/asset-check/:networkId/export", allowRoles(...CONTENT_ID_ROLES), claims.exportSelectedAssets);
 router.get("/asset-check/:networkId/:assetId", allowRoles(...CONTENT_ID_ROLES), claims.getAssetOwnership);

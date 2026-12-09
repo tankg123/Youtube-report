@@ -29,7 +29,7 @@ function extractCreateTable(name) {
 
 const memoryDb = new Database(":memory:");
 ["users", "networks", "content_id_labels", "user_content_id_labels", "content_id_claim_events",
-  "ownership_channels", "ownership_channel_owners", "ownership_api_keys"].forEach((name) => memoryDb.exec(extractCreateTable(name)));
+  "ownership_channels", "ownership_channel_owners", "ownership_api_keys", "content_id_saved_assets"].forEach((name) => memoryDb.exec(extractCreateTable(name)));
 (databaseSource.match(/ALTER TABLE networks ADD COLUMN [^"]+/g) || []).forEach((sql) => {
   try { memoryDb.exec(sql); } catch { /* column already part of CREATE TABLE */ }
 });
@@ -232,7 +232,7 @@ const fakeAxios = {
       return ok({ items: params.id.split(",").includes(owner.id) ? [owner] : [] });
     }
     if (method === "GET" && p === "/contentOwners/OTHER_OWNER") throw httpError(404, "Owner unavailable", "notFound");
-    if (method === "GET" && p === "/assetSearch" && params.metadataSearchFields === "artist:Thanh Nhuong") {
+    if (method === "GET" && p === "/assetSearch" && (params.metadataSearchFields === "artist:Thanh Nhuong" || params.q === "Album: Vol. 1, Remix")) {
       if (params.ownershipRestriction === "MINE") {
         if (params.pageToken === "more-owned") return ok({ items: [{ id: "AS2" }] });
         return ok({ items: [{ id: "AS1" }], nextPageToken: "more-owned" });
@@ -545,6 +545,7 @@ test.beforeEach(() => {
   resetFixtures();
   logged.length = 0;
   memoryDb.prepare("DELETE FROM content_id_claim_events").run();
+  memoryDb.prepare("DELETE FROM content_id_saved_assets").run();
   memoryDb.prepare("UPDATE networks SET cms_auth_status = 'connected', cms_auth_error = NULL").run();
   service.clearAssetCache();
 });
@@ -934,6 +935,248 @@ test("artist asset check shows effective owners only and loads each contact once
   assert.equal(callsTo("GET", /\/assets\/AS2$/)[0].params.fetchOwnership, "effective");
 });
 
+function ownedAsset(id, title, artist = "Artist A") {
+  return { id, type: "sound_recording", metadataEffective: { title, artist: [artist] },
+    ownershipEffective: { general: [{ owner: "UPLOAD_OWNER", territories: ["VN"] }] } };
+}
+
+function insertLegacyAsset(userId, networkId, id) {
+  memoryDb.prepare("INSERT INTO content_id_saved_assets(user_id, network_id, asset_id, snippet) VALUES(?,?,?,?)")
+    .run(userId, networkId, id, JSON.stringify({ id, title: id, isrcs: [] }));
+}
+
+// Use the territory picker's list independently of the backend coverage check.
+function pickerTerritories() {
+  const source = fs.readFileSync(path.join(__dirname, "../../frontend/src/pages/assetDelivery/constants.js"), "utf8");
+  const codes = Array.from(source.matchAll(/^  \{ code: "([A-Z]{2})", name:/gm), match => match[1]);
+  assert.equal(new Set(codes).size, 249);
+  return codes;
+}
+
+test("a worldwide grant is saved and exported as WW, while partial rights and exclusions retain their territories", async () => {
+  const { buildAssetCheckWorkbook } = require("../src/services/assetCheckWorkbook");
+  const { Workbook } = require("exceljs");
+  const store = require("../src/services/savedAssetStore");
+  const territories = pickerTerritories();
+  const asset = ownedAsset("AS2", "Worldwide");
+  const grant = codes => ({ owner: "UPLOAD_OWNER", territories: codes });
+  asset.ownershipEffective = {
+    general: [grant(territories.slice(0, 100)), grant(territories.slice(100))],
+    performance: [grant(["VN", "US"])],
+    mechanical: [{ ...grant([]), type: "exclude" }],
+    synchronization: [{ ...grant(["AD"]), type: "exclude" }]
+  };
+  cms.assets.set("AS2", asset);
+  const params = { networkId: 7 };
+  const items = [{ id: "AS2" }];
+  assert.equal((await call(controller.saveSelectedAssets, { params, body: { items } })).body.added, 1);
+  const select = memoryDb.prepare("SELECT snapshot FROM content_id_saved_assets WHERE user_id = 1 AND network_id = 7 AND asset_id = 'AS2'");
+  const rights = () => JSON.parse(select.get().snapshot).asset.owners[0].rights;
+  assert.deepEqual(rights(), [
+    { type: "general", territories: ["WW"] }, { type: "mechanical", territories: ["WW"] },
+    { type: "performance", territories: ["VN", "US"] }, { type: "synchronization", territories: ["AD"], exclude: true }
+  ]);
+  const selection = { all: false, ids: ["AS2"] };
+  const requests = calls.length;
+  for (const language of ["vi", "en"]) {
+    const workbook = new Workbook();
+    await workbook.xlsx.load(await buildAssetCheckWorkbook(store.exportSaved(1, 7, selection), language));
+    const except = language === "vi" ? "Toàn cầu trừ AD" : "Worldwide except AD";
+    assert.equal(workbook.worksheets[0].getCell("G2").value,
+      `general: WW\nmechanical: WW\nperformance: VN, US\nsynchronization: ${except}`);
+  }
+  assert.equal(calls.length, requests);
+  asset.ownershipEffective.general = [grant(territories.slice(1))];
+  assert.equal((await call(controller.recheckSavedAssets, { params, body: { saved: selection } })).body.updated, 1);
+  assert.deepEqual(rights()[0].territories, territories.slice(1));
+});
+
+test("stored coverage migration preserves owners, right types, exclusions, timestamps and snippet-only rows", () => {
+  const { migrateSavedAssetTerritories } = require("../src/config/migrateSavedAssetTerritories");
+  const territories = pickerTerritories();
+  const include = (type, codes) => ({ type, territories: codes });
+  const owners = [
+    { owner_id: "OWNER_1", rights: [include("general", territories), include("performance", territories.slice(1))] },
+    { owner_id: "OWNER_2", rights: [include("general", territories.slice(0, 1)),
+      include("mechanical", [...territories.slice(1), territories[1]]), include("performance", [...territories.slice(1), "ZZ"]),
+      { ...include("synchronization", territories), exclude: true }] }
+  ];
+  const snapshot = { checked_at: "2026-12-01T00:00:00Z", asset: { id: "AS1", owners }, search: { artist: "test" } };
+  insertLegacyAsset(1, 7, "AS1");
+  insertLegacyAsset(1, 7, "AS2");
+  memoryDb.prepare("UPDATE content_id_saved_assets SET snapshot = ? WHERE asset_id = 'AS1'").run(JSON.stringify(snapshot));
+  const rows = memoryDb.prepare("SELECT snippet, snapshot, saved_at FROM content_id_saved_assets ORDER BY asset_id");
+  const before = rows.all();
+  migrateSavedAssetTerritories(memoryDb);
+  snapshot.asset.owners[0].rights[0] = include("general", ["WW"]);
+  assert.deepEqual(rows.all(), [{ ...before[0], snapshot: JSON.stringify(snapshot) }, before[1]]);
+  migrateSavedAssetTerritories(memoryDb);
+  assert.deepEqual(rows.all(), [{ ...before[0], snapshot: JSON.stringify(snapshot) }, before[1]]);
+});
+
+test("save-all checks ownership and email once for each new selected asset and skips stored IDs on retry", async () => {
+  cms.assets.set("AS3", ownedAsset("AS3", "Second asset"));
+  const filter = { keyword: "Album: Vol. 1, Remix", type: "sound_recording", scope: "all" };
+  const result = await call(controller.searchArtistAssets, { query: { network_id: "7", ...filter } });
+  assert.equal(result.body.items[0].id, "AS2");
+  const req = { params: { networkId: 7 }, body: { filter, excluded_ids: ["AS2"] } };
+  const saved = await call(controller.saveSelectedAssets, req);
+  assert.deepEqual(saved.body, { added: 1, existing: 0, skipped: [] });
+  assert.deepEqual((await call(controller.saveSelectedAssets, req)).body, { added: 0, existing: 1, skipped: [] });
+  const searches = callsTo("GET", /\/assetSearch$/);
+  assert.ok(searches.some(call => call.params.pageToken === "second-page"));
+  assert.ok(searches.every(call => call.params.q === filter.keyword && !call.params.metadataSearchFields && call.params.type === filter.type));
+  assert.deepEqual(callsTo("GET", /\/assets$/).map(call => call.params.id), ["AS3"]);
+  assert.equal(callsTo("GET", /\/contentOwners$/).length, 1);
+  const [asset] = (await call(controller.listSavedAssets, req)).body.items;
+  assert.equal(asset.id, "AS3");
+  assert.equal(asset.owners[0].email, "ownership@example.com");
+  assert.deepEqual(asset.owners[0].rights, [{ type: "general", territories: ["VN"] }]);
+  assert.ok(asset.checked_at);
+  const count = calls.length;
+  assert.equal((await call(controller.saveSelectedAssets, { ...req, body: { items: [asset] } })).body.existing, 1);
+  assert.equal(calls.length, count);
+  assert.equal((await call(controller.listSavedAssets, { ...req, user: LIMITED })).body.total, 0);
+  assert.equal((await call(controller.listSavedAssets, { params: { networkId: 8 } })).body.total, 0);
+  assert.equal((await call(controller.listSavedNetworks, { user: LIMITED })).body.networks.length, 0);
+  await assert.rejects(assetCheck.searchArtistAssets({ ...filter, keyword: " " }), /keyword/);
+  await assert.rejects(assetCheck.searchArtistAssets({ ...filter, artist: "other" }), /keyword/);
+});
+
+test("daily Content ID quota is shared per OAuth project, counts attempts, and distinguishes daily and minute limits", async () => {
+  const { status, trackPartnerRequest } = require("../src/services/partnerQuota");
+  const client = "222222-client.apps.googleusercontent.com";
+  const network = { cms_oauth_client_id: "222222-other.apps.googleusercontent.com" };
+  memoryDb.prepare("UPDATE networks SET cms_oauth_client_id = ? WHERE id = 7").run(client);
+  try {
+    const before = status(7);
+    await trackPartnerRequest(network, () => ok({}));
+    await assert.rejects(trackPartnerRequest(network, () => { throw httpError(403, "Queries per minute", "rateLimitExceeded"); }));
+    const after = status(7);
+    assert.equal(after.used, before.used + 2);
+    assert.equal(after.remaining, before.remaining - 2);
+    await assert.rejects(trackPartnerRequest(network, () => { throw httpError(429, "Queries per day", "quotaExceeded"); }));
+    assert.equal(status(7).remaining, 0);
+  } finally {
+    memoryDb.prepare("UPDATE networks SET cms_oauth_client_id = NULL WHERE id = 7").run();
+  }
+});
+
+test("saved artist and keyword searches, pages and filtered selections use SQLite and stay scoped to the user and CMS", async () => {
+  const store = require("../src/services/savedAssetStore");
+  const items = Array.from({ length: 23 }, (_, index) => ({ id: `AS${100 + index}`, title: "Saved", isrcs: [] }));
+  for (const [i, item] of items.entries()) cms.assets.set(item.id, ownedAsset(item.id, "Album: Mùa đông", i < 21 ? "Đức Anh" : "Bình"));
+  const req = { params: { networkId: 7 }, body: { items } };
+  assert.deepEqual((await call(controller.saveSelectedAssets, req)).body, { added: 23, existing: 0, skipped: [] });
+  insertLegacyAsset(2, 7, "OTHER_USER");
+  insertLegacyAsset(1, 8, "OTHER_CMS");
+  const before = calls.length;
+  const selection = { all: true, ids: ["AS100", "AS122"] };
+  assert.deepEqual(store.selectedRows(1, 7, selection).map(row => row.asset_id), items.slice(1, -1).map(row => row.id));
+  const filter = { artist: "dUc anH" };
+  assert.deepEqual(store.selectedRows(1, 7, { ...selection, filter }).map(row => row.asset_id), items.slice(1, 21).map(row => row.id));
+  memoryDb.prepare("UPDATE networks SET cms_auth_status = 'error' WHERE id = 7").run();
+  const page = (await call(controller.listSavedAssets, { ...req, query: { page: 2, page_size: 20 } })).body;
+  assert.equal(page.total, 23);
+  assert.deepEqual(page.items.map(row => row.id), ["AS120", "AS121", "AS122"]);
+  assert.ok((await call(controller.listSavedNetworks)).body.networks.some(network => network.id === 7 && network.total === 23));
+  const filtered = (await call(controller.listSavedAssets, { ...req, query: { ...filter, page: 2, page_size: 20 } })).body;
+  assert.equal(filtered.total, 21);
+  assert.deepEqual(filtered.items.map(row => row.id), ["AS120"]);
+  assert.equal(store.list(1, 7, 1, 20, { keyword: "mua dong" }).total, 23);
+  assert.equal(store.list(1, 7, 1, 20, { keyword: "ownership@example.com" }).total, 23);
+  assert.equal(store.list(1, 7, 1, 20, { artist: "mùa đông" }).total, 0);
+  assert.equal(store.list(1, 7, 1, 20, { keyword: "%" }).total, 0);
+  assert.equal(calls.length, before);
+});
+
+test("only complete ownership is saved, and incomplete or failed rechecks preserve the previous snapshot", async () => {
+  const params = { networkId: 7 };
+  cms.assets.set("AS2", ownedAsset("AS2", "Complete"));
+  const partial = ownedAsset("AS3", "One owner with no email");
+  partial.ownershipEffective.general.push({ owner: "OTHER_OWNER", territories: ["US"] });
+  cms.assets.set("AS3", partial);
+  const body = { items: ["AS1", "AS2", "AS3", "AS4"].map(id => ({ id })) };
+  const saved = await call(controller.saveSelectedAssets, { params, body });
+  assert.deepEqual(saved.body, { added: 1, existing: 0, skipped: [
+    { id: "AS1", reason: "missing_owner" }, { id: "AS3", reason: "missing_email" }, { id: "AS4", reason: "missing_asset" }
+  ] });
+  const original = (await call(controller.listSavedAssets, { params })).body;
+  assert.equal(original.total, 1);
+  cms.assets.set("AS2", { ...partial, id: "AS2" });
+  const req = { params, body: { saved: { all: false, ids: ["AS2", "AS3"] } } };
+  const rechecked = await call(controller.recheckSavedAssets, req);
+  assert.deepEqual(rechecked.body, { updated: 0, concurrent: 0, skipped: [{ id: "AS2", reason: "missing_email" }], deselected: [] });
+  cms.quotaFail = true;
+  assert.equal((await call(controller.recheckSavedAssets, req)).statusCode, 429);
+  assert.deepEqual((await call(controller.listSavedAssets, { params })).body, original);
+});
+
+test("legacy snippets export offline and acquire full ownership only on explicit recheck", async () => {
+  const store = require("../src/services/savedAssetStore");
+  const { buildAssetCheckWorkbook } = require("../src/services/assetCheckWorkbook");
+  const { Workbook } = require("exceljs");
+  const params = { networkId: 7 };
+  insertLegacyAsset(1, 7, "AS2");
+  insertLegacyAsset(1, 7, "AS3");
+  const selection = { all: true, ids: ["AS3"], filter: { keyword: "as" } };
+  const data = (await call(controller.listSavedAssets, { params, query: { keyword: "as2" } })).body;
+  assert.equal(data.total, 1);
+  assert.equal(data.items[0].checked_at, null);
+  assert.equal((await call(controller.saveSelectedAssets, { params, body: { items: [{ id: "AS2" }] } })).body.existing, 1);
+  const book = new Workbook();
+  await book.xlsx.load(await buildAssetCheckWorkbook(store.exportSaved(1, 7, selection), "vi"));
+  assert.match(book.worksheets[0].getCell("P2").value, /Bản lưu cũ/);
+  assert.equal(calls.length, 0);
+  cms.assets.set("AS2", ownedAsset("AS2", "New metadata", "Đức Anh"));
+  const rechecked = await call(controller.recheckSavedAssets, { params, body: { saved: selection } });
+  assert.equal(rechecked.body.updated, 1);
+  assert.deepEqual(callsTo("GET", /\/assets$/).map(call => call.params.id), ["AS2"]);
+  const upgraded = store.list(1, 7, 1, 20, { artist: "duc anh" });
+  assert.equal(upgraded.total, 1);
+  assert.equal(upgraded.items[0].owners[0].email, "ownership@example.com");
+  assert.equal(store.list(1, 7, 1, 20, { keyword: "as3" }).items[0].checked_at, null);
+});
+
+test("recheck resolves an email missing from the batch and drops a refreshed asset from a filter it no longer matches", async (t) => {
+  const delivery = require("../src/services/assetDeliveryService");
+  const request = delivery.partnerRequest;
+  t.mock.method(delivery, "partnerRequest", async (ctx, method, path, options) => {
+    if (path === "/contentOwners") return ok({ items: [{ id: "UPLOAD_OWNER", displayName: "Upload owner" }] });
+    return request(ctx, method, path, options);
+  });
+  const params = { networkId: 7 };
+  cms.assets.set("AS2", ownedAsset("AS2", "Saved title", "First artist"));
+  assert.equal((await call(controller.saveSelectedAssets, { params, body: { items: [{ id: "AS2" }] } })).body.added, 1);
+  cms.assets.get("AS2").metadataEffective.artist = ["New artist"];
+  const selection = { all: false, ids: ["AS2"], filter: { artist: "First artist" } };
+  const result = (await call(controller.recheckSavedAssets, { params, body: { saved: selection } })).body;
+  assert.equal(result.updated, 1);
+  assert.deepEqual(result.deselected, ["AS2"]);
+  assert.equal(callsTo("GET", /\/contentOwners\/UPLOAD_OWNER$/).length, 2);
+  const [asset] = (await call(controller.listSavedAssets, { params, query: { artist: "New artist" } })).body.items;
+  assert.equal(asset.owners[0].email, "ownership@example.com");
+});
+
+test("quota window handles both Pacific DST transitions and a configured 17:00 GMT+7 reset", (t) => {
+  const { quotaWindow } = require("../src/services/partnerQuota");
+  const old = process.env.CONTENT_ID_QUOTA_RESET_HOUR_GMT7;
+  t.after(() => {
+    if (old === undefined) delete process.env.CONTENT_ID_QUOTA_RESET_HOUR_GMT7;
+    else process.env.CONTENT_ID_QUOTA_RESET_HOUR_GMT7 = old;
+  });
+  delete process.env.CONTENT_ID_QUOTA_RESET_HOUR_GMT7;
+  for (const [time, next] of [
+    ["2026-03-08T07:59:59Z", "2026-03-08T08:00:00.000Z"],
+    ["2026-03-08T08:00:00Z", "2026-03-09T07:00:00.000Z"],
+    ["2026-11-01T06:59:59Z", "2026-11-01T07:00:00.000Z"],
+    ["2026-11-01T07:00:00Z", "2026-11-02T08:00:00.000Z"]
+  ]) assert.equal(quotaWindow(new Date(time)).resets_at, next);
+  process.env.CONTENT_ID_QUOTA_RESET_HOUR_GMT7 = "17";
+  assert.deepEqual(quotaWindow(new Date("2026-12-09T09:59:59Z")), { day: "2026-12-08", resets_at: "2026-12-09T10:00:00.000Z" });
+  assert.equal(quotaWindow(new Date("2026-12-09T10:00:00Z")).day, "2026-12-09");
+});
+
 test("external scope excludes later owned pages and preserves the unrestricted cursor and type filter", async () => {
   const query = { networkId: 7, artist: "Thanh Nhuong", scope: "external", type: "sound_recording" };
   const first = await assetCheck.searchArtistAssets(query);
@@ -994,7 +1237,7 @@ test("asset export streams counted progress and a complete workbook, while keepi
   const { Workbook } = require("exceljs");
   const { readAssetExport } = await import("../../frontend/src/api/readAssetExport.js");
   const app = express();
-  app.use(express.json());
+  app.use(express.json(), (req, _res, next) => { req.user = ADMIN; next(); });
   app.post("/export/:networkId", controller.exportSelectedAssets);
   const server = app.listen(0, "127.0.0.1");
   await require("node:events").once(server, "listening");
@@ -1016,6 +1259,29 @@ test("asset export streams counted progress and a complete workbook, while keepi
   const binary = await post("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", { filter, excluded_ids: ["AS3"] });
   await book.xlsx.load(await binary.arrayBuffer());
   assert.deepEqual(book.worksheets[0].getColumn(1).values.slice(2), ["AS2"]);
+
+  cms.assets.set("AS2", ownedAsset("AS2", "Original"));
+  const stored = await call(controller.saveSelectedAssets, { params: { networkId: 7 }, body: { items: [{ id: "AS2", title: "Original" }] } });
+  assert.equal(stored.body.added, 1);
+  cms.assets.get("AS2").metadataEffective = { title: "Updated after save" };
+  const savedSelection = { all: false, ids: ["AS2", "NOT_SAVED"] };
+  const countAfterSave = calls.length;
+  memoryDb.prepare("UPDATE networks SET cms_auth_status = 'error' WHERE id = 7").run();
+  const savedResponse = await post("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", { saved: savedSelection });
+  await book.xlsx.load(await savedResponse.arrayBuffer());
+  assert.deepEqual(book.worksheets[0].getColumn(1).values.slice(2), ["AS2"]);
+  assert.equal(book.worksheets[0].getCell("B2").value, "Original");
+  assert.equal(book.worksheets[0].getCell("E2").value, "ownership@example.com");
+  assert.equal(calls.length, countAfterSave);
+  memoryDb.prepare("UPDATE networks SET cms_auth_status = 'connected' WHERE id = 7").run();
+  const refreshed = await call(controller.recheckSavedAssets, { params: { networkId: 7 }, body: { saved: savedSelection } });
+  assert.equal(refreshed.body.updated, 1);
+  const countAfterRecheck = calls.length;
+  const downloaded = await post("application/x-ndjson", { saved: savedSelection });
+  const updated = await readAssetExport(downloaded.body);
+  await book.xlsx.load(await updated.blob.arrayBuffer());
+  assert.equal(book.worksheets[0].getCell("B2").value, "Updated after save");
+  assert.equal(calls.length, countAfterRecheck);
 
   const invalid = await post("application/x-ndjson", { items: [] });
   await assert.rejects(readAssetExport(invalid.body), /Select at least one asset/);

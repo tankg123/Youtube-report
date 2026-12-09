@@ -73,7 +73,7 @@ async function listCmsAssetLabels(accountId) {
         pageToken: pageToken || undefined
       },
       timeout: 30000
-    }));
+    }), { partner: true });
 
     labels.push(...(response.data.items || response.data.assetLabels || []));
     pageToken = response.data.nextPageToken || null;

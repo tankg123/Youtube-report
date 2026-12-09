@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const Database = require("better-sqlite3");
 const bcrypt = require("bcryptjs");
+const { migrateSavedAssetTerritories } = require("./migrateSavedAssetTerritories");
 
 const dataDir = path.join(__dirname, "../../data");
 
@@ -1193,5 +1194,25 @@ db.exec(`
     revoked_at TEXT
   );
 `);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS content_id_saved_assets (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    network_id INTEGER NOT NULL REFERENCES networks(id) ON DELETE CASCADE,
+    asset_id TEXT NOT NULL,
+    snippet TEXT NOT NULL,
+    snapshot TEXT,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, network_id, asset_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_saved_assets_page ON content_id_saved_assets(user_id, network_id, saved_at DESC, asset_id);
+`);
+db.transaction(() => {
+  if (!db.pragma("table_info(content_id_saved_assets)").some(column => column.name === "snapshot")) {
+    db.exec("ALTER TABLE content_id_saved_assets ADD COLUMN snapshot TEXT");
+  }
+}).immediate();
+
+migrateSavedAssetTerritories(db);
 
 module.exports = db;

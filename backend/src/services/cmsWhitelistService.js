@@ -42,7 +42,7 @@ async function listWhitelistsFromCms(networkId) {
       },
       headers: { Authorization: `Bearer ${accessToken}` },
       timeout: 30000
-    }));
+    }), { partner: true });
 
     const rows = response.data.items || response.data.whitelists || [];
     rows.forEach((row) => {
@@ -64,7 +64,7 @@ async function insertWhitelistToCms(networkId, channelId) {
     params: { onBehalfOfContentOwner: contentOwnerId },
     headers: { Authorization: `Bearer ${accessToken}` },
     timeout: 30000
-  }));
+  }), { partner: true });
 
   return {
     network,
@@ -81,7 +81,7 @@ async function deleteWhitelistFromCms(networkId, whitelistId) {
     params: { onBehalfOfContentOwner: contentOwnerId },
     headers: { Authorization: `Bearer ${accessToken}` },
     timeout: 30000
-  }));
+  }), { partner: true });
 
   return { network, contentOwnerId };
 }

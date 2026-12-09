@@ -14,3 +14,9 @@ Trong **Settings → Network**, quản trị viên có thể chọn **Kiểm tra
 `unauthorized_client` hoặc `invalid_client` là lỗi ở bước Google xử lý OAuth client. Kiểm tra cặp thông tin đã triển khai và trạng thái client trong Google Auth Platform. Nếu Google trả `invalid_grant` cho đúng client và quyền đã hết hạn hoặc bị thu hồi, cần cấp quyền lại một lần trong **Settings → Network**.
 
 Grant CMS mới chỉ xin các quyền dùng trong ứng dụng. Grant cũ chứa `youtubepartner-channel-audit` vẫn chịu thời hạn thu hồi dành cho quy trình audit của YouTube. [Quy định về channel audit của YouTube](https://developers.google.com/youtube/v3/docs/channels/list)
+
+## Quota ở trang Content ID → Check
+
+Ứng dụng lưu số lượt gọi Partner API vào SQLite theo ngày và Google Cloud project. Các CMS dùng chung project cũng dùng chung bộ đếm. Số dư là ước tính từ khi bật tính năng. Để đối chiếu với mức sử dụng của tất cả ứng dụng trong project, mở **Xem quota trên Google Cloud** ở trang Check.
+
+Đặt `CONTENT_ID_DAILY_QUOTA_LIMIT` bằng hạn mức **Queries per day** của project (giá trị ước tính mặc định là 10.000). Bộ đếm mặc định chuyển ngày lúc 00:00 giờ Thái Bình Dương, tương ứng 14:00 hoặc 15:00 giờ Việt Nam theo mùa. Nếu project có mốc đặt lại cố định lúc 17:00 giờ Việt Nam, đặt `CONTENT_ID_QUOTA_RESET_HOUR_GMT7=17`. Dùng cùng cấu hình trên API và các worker.

@@ -1,4 +1,5 @@
 const ExcelJS = require("exceljs");
+const { compactOwnershipRights } = require("./ownershipTerritories");
 
 async function finishWorkbook(workbook, signal) {
   if (!signal) return workbook.commit();
@@ -54,14 +55,13 @@ async function buildAssetCheckWorkbook(assets, language, stream, signal) {
       const created = new Date(asset.created_at || "");
       for (const owner of asset.owners.length ? asset.owners : [null]) {
         let note = owner?.contact_error || "";
-        if (asset.missing) note = vi ? "CMS không trả về chi tiết asset." : "Asset details unavailable from CMS.";
+        if (asset.checked_at === null) note = vi ? "Bản lưu cũ. Chọn Kiểm tra lại để bổ sung chủ sở hữu và email." : "Legacy record. Recheck to add ownership and email.";
+        else if (asset.missing) note = vi ? "CMS không trả về chi tiết asset." : "Asset details unavailable from CMS.";
         else if (!owner) note = vi ? "Chưa có dữ liệu quyền sở hữu." : "Effective ownership unavailable.";
         else if (!owner.email && !note) note = vi ? "Chưa có email liên hệ." : "Contact email unavailable.";
-        const rights = owner?.rights.map((right) => {
+        const rights = compactOwnershipRights(owner?.rights || []).map((right) => {
           let coverage = right.territories.join(", ");
-          if (right.exclude) coverage = coverage
-            ? (vi ? "Toàn cầu trừ " : "Worldwide except ") + coverage
-            : (vi ? "Toàn cầu" : "Worldwide");
+          if (right.exclude) coverage = (vi ? "Toàn cầu trừ " : "Worldwide except ") + coverage;
           return `${right.type}: ${coverage}`;
         }).join("\n");
         if (lastRow === 1048576) {

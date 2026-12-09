@@ -62,6 +62,18 @@ function unlock(req, res) {
   res.json({ grant, expires_in: grantSeconds, menu, hidden, sidebar: runtimeVisibility(hidden) });
 }
 
+function unlockPage(req, res) {
+  const { id } = req.body || {};
+  if (typeof id !== "string" || !id.startsWith("/") || !parents.has(id)) {
+    return res.status(400).json({ message: "Invalid sidebar page." });
+  }
+  const hidden = hiddenItems();
+  const visibleAfterUnlock = new Set([id, ...parents.get(id)]);
+  const stillHidden = new Set(runtimeVisibility(hidden.filter((item) => !visibleAfterUnlock.has(item))).hidden);
+  const visibleContent = runtimeVisibility(hidden).hidden.filter((item) => item.startsWith(id + "#") && !stillHidden.has(item));
+  res.json({ visibleContent });
+}
+
 function updateVisibility(req, res) {
   const { id, visible } = req.body || {};
   if (!parents.has(id) || typeof visible !== "boolean") {
@@ -73,4 +85,4 @@ function updateVisibility(req, res) {
   res.json({ hidden, sidebar: runtimeVisibility(hidden) });
 }
 
-module.exports = { runtimeVisibility, authorizeSidebar, unlock, updateVisibility };
+module.exports = { runtimeVisibility, authorizeSidebar, unlock, unlockPage, updateVisibility };

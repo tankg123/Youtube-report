@@ -1,4 +1,5 @@
 const db = require("../config/database");
+const { trackPartnerRequest } = require("./partnerQuota");
 const { refreshAccessToken } = require("./googleCmsAuthService");
 const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -209,13 +210,14 @@ async function renewSavedGrant(networkId) {
   await getAccessToken(network, { rejectedAccessToken: network.cms_access_token, retrySavedGrant: true });
 }
 
-async function withCmsAccessToken(network, request) {
+async function withCmsAccessToken(network, request, { partner = false } = {}) {
+  const send = (token) => partner ? trackPartnerRequest(network, () => request(token)) : request(token);
   const token = await getAccessToken(network);
   try {
-    return await request(token);
+    return await send(token);
   } catch (error) {
     if (Number(error.response?.status) !== 401) throw error;
-    return request(await getAccessToken(network, { rejectedAccessToken: token }));
+    return send(await getAccessToken(network, { rejectedAccessToken: token }));
   }
 }
 

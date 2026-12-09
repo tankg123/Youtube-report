@@ -21,7 +21,7 @@ async function getOwnershipContact(ctx, ownerId) {
 
 // A mixed list can omit a restricted owner, or the CMS may reject the whole list.
 // Use the original single-owner lookup only for contacts the list could not resolve.
-async function getOwnershipContacts(ctx, ids) {
+async function getOwnershipContacts(ctx, ids, { strict = false } = {}) {
   const found = new Map();
   try {
     const { data } = await service.partnerRequest(ctx, "GET", "/contentOwners", {
@@ -31,16 +31,18 @@ async function getOwnershipContacts(ctx, ids) {
   } catch (error) {
     ctx.signal?.throwIfAborted();
     if (![400, 403, 404].includes(error.status) || store.isQuotaReason(error.reason) || store.isCmsCredentialError(error)) {
+      if (strict) throw error;
       for (const id of ids) found.set(id, { ...contact(id), contact_error: store.errorMessage(error) });
       return found;
     }
   }
-  const missing = ids.filter((id) => !found.has(id));
+  const missing = ids.filter((id) => !found.has(id) || (strict && !found.get(id).email));
   await service.mapWithConcurrency(missing, 3, async (id) => {
     try {
       found.set(id, await getOwnershipContact(ctx, id));
     } catch (error) {
       ctx.signal?.throwIfAborted();
+      if (strict) throw error;
       found.set(id, { ...contact(id), contact_error: store.errorMessage(error) });
     }
   });

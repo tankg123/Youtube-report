@@ -1,4 +1,5 @@
 const axios = require("axios");
+const { trackPartnerRequest } = require("./partnerQuota");
 const { setTimeout: waitForRetry } = require("node:timers/promises");
 const { getConnectedNetwork, getAccessToken, getGoogleError } = require("./googleContentIdService");
 const { customIdFor } = require("./productTrackImportService");
@@ -629,7 +630,9 @@ async function request(ctx, method, path, options = {}) {
     const event = { method: config.method, endpoint, attempt: made, timeout_ms: timeout };
     notifyApi(ctx, { ...event, phase: "started" });
     try {
-      const response = await axios.request({ ...config, timeout, headers: { ...config.headers, Authorization: `Bearer ${accessToken}` } });
+      const send = () => axios.request({ ...config, timeout, headers: { ...config.headers, Authorization: `Bearer ${accessToken}` } });
+      const response = url.startsWith(PARTNER_API + "/") || url.startsWith(PARTNER_UPLOAD_API + "/")
+        ? await trackPartnerRequest(ctx.network, send) : await send();
       notifyApi(ctx, { ...event, phase: "completed", http_status: response.status, duration_ms: Date.now() - started });
       return response;
     } catch (error) {

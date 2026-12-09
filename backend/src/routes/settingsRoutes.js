@@ -9,6 +9,7 @@ const { authMiddleware, allowRoles } = require("../middlewares/authMiddleware");
 router.get("/system", settingsController.getSettings);
 router.use("/sidebar", authMiddleware, allowRoles("admin"), sidebar.authorizeSidebar);
 router.post("/sidebar/unlock", sidebar.unlock);
+router.post("/sidebar/unlock-page", sidebar.unlockPage);
 router.put("/sidebar", sidebar.updateVisibility);
 router.use("/ownership-api-keys", authMiddleware, allowRoles("admin"));
 router.get("/ownership-api-keys", ownershipKeys.listKeys);
